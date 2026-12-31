@@ -23,8 +23,6 @@ const quoteIdx = ref(0)
 const pick = reactive({ diagnosis: true })
 const symptomPick = ref([]) // 已勾选要引用的标准症状
 const herbPick = ref([]) // 已勾选要引用的药味
-const symptomDoomed = ref([]) // 勾了「删」的症状：不引用
-const herbDoomed = ref([]) // 勾了「删」的药味：不引用
 
 // 圆球位置（可拖动；null 表示默认右下角）
 const fabPos = reactive({ x: null, y: null })
@@ -142,8 +140,8 @@ function syncDxToEmr() {
   ElMessage.success('诊断已同步到电子病历「诊断」字段')
 }
 
-// ---------------- 悬浮窗右下：开医嘱 ----------------
-const ORDER_TABS = ['全部', '中药', '西药', '检查', '检验']
+// ---------------- 右侧「开医嘱」：输入名称查库 → 点击结果自动写入病历「处置」 ----------------
+const ORDER_TYPES = ['检查', '检验', '西药', '中药']
 const ORDER_CLASS = { 检查: 'chk', 检验: 'lab', 西药: 'west', 中药: 'tcm' }
 const BASE_ORDERS = [
   { id: 'chk-dr', type: '检查', name: '胸部正位片（DR）', kw: '胸片 X线 拍片 胸透' },
@@ -162,7 +160,8 @@ const BASE_ORDERS = [
 ]
 const extraOrders = ref([])
 const orderKw = ref('')
-const orderPick = ref([])
+const orderPick = ref([]) // 当前已开医嘱 id
+const openedShow = ref(false) // 点击病历「处置」框时，开医嘱面板显示已开医嘱列表
 
 const tcmOrder = computed(() => {
   const name = (form.formula || quotedRx.value.formula || '').trim()
@@ -184,51 +183,79 @@ const orderList = computed(() => {
     return true
   })
 })
-const filteredOrders = computed(() => {
+// 搜索建议：输入关键字后查库匹配（名称 / 别名 / 用法 / 类型），最多显示 20 条
+const suggestOrders = computed(() => {
   const kw = orderKw.value.trim().toLowerCase()
-  return orderList.value.filter((o) => {
-    if (!kw) return true
-    return (
-      o.name.toLowerCase().includes(kw) ||
-      (o.detail || '').toLowerCase().includes(kw) ||
-      (o.kw || '').toLowerCase().includes(kw) ||
-      o.type.includes(kw)
+  if (!kw) return []
+  return orderList.value
+    .filter(
+      (o) =>
+        o.name.toLowerCase().includes(kw) ||
+        (o.detail || '').toLowerCase().includes(kw) ||
+        (o.kw || '').toLowerCase().includes(kw) ||
+        o.type.includes(kw)
     )
-  })
+    .slice(0, 20)
 })
-const pickedOrderCount = computed(() => orderList.value.filter((o) => orderPick.value.includes(o.id)).length)
-const filteredAllPicked = computed(
-  () => filteredOrders.value.length > 0 && filteredOrders.value.every((o) => orderPick.value.includes(o.id))
+
+// 已开医嘱（按 检查 / 检验 / 西药 / 中药 顺序）
+const pickedOrders = computed(() =>
+  ORDER_TYPES.flatMap((t) => orderList.value.filter((o) => o.type === t && orderPick.value.includes(o.id)))
 )
 
-function toggleOrderPick(id) {
-  orderPick.value = orderPick.value.includes(id)
-    ? orderPick.value.filter((x) => x !== id)
-    : [...orderPick.value, id]
-}
-function toggleAllOrders() {
-  const ids = filteredOrders.value.map((o) => o.id)
-  if (filteredAllPicked.value) {
-    orderPick.value = orderPick.value.filter((x) => !ids.includes(x))
-  } else {
-    orderPick.value = [...new Set([...orderPick.value, ...ids])]
-  }
-}
-function syncOrdersToEmr() {
-  const picked = orderList.value.filter((o) => orderPick.value.includes(o.id))
+// 由已开医嘱生成病历「处置」文本：按 检查 / 检验 / 西药 / 中药 抬头分段
+function rebuildDisposal() {
+  const picked = pickedOrders.value
   if (!picked.length) {
-    ElMessage.warning('请先勾选要开立的医嘱')
+    form.disposal = ''
     return
   }
   const blocks = []
-  for (const g of ['检查', '检验', '西药', '中药']) {
+  for (const g of ORDER_TYPES) {
     const arr = picked.filter((o) => o.type === g)
     if (!arr.length) continue
-    const lines = arr.map((o, i) => `${i + 1}. ${o.name}${o.detail && !o.custom ? '　' + o.detail : ''}`)
+    const lines = arr.map((o, i) => `${i + 1}. ${o.name}${o.detail ? '　' + o.detail : ''}`)
     blocks.push(`${g}：\n${lines.join('\n')}`)
   }
   form.disposal = blocks.join('\n')
-  ElMessage.success(`已同步 ${picked.length} 条医嘱到电子病历「处置」字段`)
+}
+
+// 点击搜索结果：立即开立并自动写入病历「处置」
+function addOrder(o) {
+  if (!o) return
+  if (!orderPick.value.includes(o.id)) orderPick.value = [...orderPick.value, o.id]
+  rebuildDisposal()
+  orderKw.value = ''
+  ElMessage.success(`已开立：${o.name}（${o.type}），已自动写入病历「处置」`)
+}
+
+// 取消勾选：从已开医嘱与病历「处置」中移除
+function removeOrder(id) {
+  orderPick.value = orderPick.value.filter((x) => x !== id)
+  rebuildDisposal()
+}
+
+function toggleOrderPick(id) {
+  if (orderPick.value.includes(id)) {
+    removeOrder(id)
+  } else {
+    orderPick.value = [...orderPick.value, id]
+    rebuildDisposal()
+  }
+}
+
+// 点击病历「处置」框：开医嘱面板切换为已开医嘱列表
+function onDisposalFocus() {
+  openedShow.value = true
+  orderKw.value = ''
+}
+
+// 点击「处置」与「开医嘱」以外的区域时，收起已开列表
+function onDocDown(e) {
+  if (!openedShow.value) return
+  const t = e.target
+  if (t && t.closest && (t.closest('.q-order-pane') || t.closest('.disposal-row'))) return
+  openedShow.value = false
 }
 
 const STATUS_META = {
@@ -298,6 +325,33 @@ function applyEmr(rec) {
   rxItems.value = (rx.items || []).map((i) => ({ ...i }))
   rxWarnings.value = rx.warnings || []
   rxDirection.value = rx.direction || ''
+  // 回填已开医嘱（点击「处置」框时可看到并取消勾选）
+  orderPick.value = []
+  extraOrders.value = []
+  const ords = rx.orders || []
+  for (const o of ords) {
+    if (!o || !o.id) continue
+    orderPick.value.push(o.id)
+    if (o.id !== 'tcm-rx' && !BASE_ORDERS.some((b) => b.id === o.id) && !extraOrders.value.some((x) => x.id === o.id)) {
+      extraOrders.value.push({
+        id: o.id,
+        type: o.type || '西药',
+        name: o.name || '',
+        detail: o.detail || '',
+        custom: true
+      })
+    }
+  }
+  // 兼容旧病历：未记录 orders 时按「处置」文本里的名称还原已开项目
+  if (!ords.length && form.disposal) {
+    for (const o of orderList.value) {
+      const hit =
+        o.id === 'tcm-rx'
+          ? !!(form.formula && form.disposal.includes(form.formula))
+          : form.disposal.includes(o.name)
+      if (hit && !orderPick.value.includes(o.id)) orderPick.value.push(o.id)
+    }
+  }
 }
 
 // 未保存修改检测（退出时自动保存用）
@@ -325,7 +379,13 @@ function emrPayload() {
       direction: rxDirection.value,
       items: rxItems.value,
       warnings: rxWarnings.value,
-      summary: rxSummary()
+      summary: rxSummary(),
+      orders: pickedOrders.value.map((o) => ({
+        id: o.id,
+        type: o.type,
+        name: o.name,
+        detail: o.detail || ''
+      }))
     }
   }
 }
@@ -362,9 +422,8 @@ async function loadHerbs() {
 
 // ---------------- 圆球：手机端结果 ----------------
 const matchedAll = computed(() => ai.value.matched || [])
-// 排除已勾「删」的症状 / 药味后，当前可引用的列表
-const symptomList = computed(() => matchedAll.value.filter((w) => !symptomDoomed.value.includes(w)))
-const rxList = computed(() => (quotedRx.value.items || []).filter((i) => !herbDoomed.value.includes(i.herb)))
+const symptomList = computed(() => matchedAll.value)
+const rxList = computed(() => quotedRx.value.items || [])
 
 function allHerbNames() {
   return rxList.value.map((i) => i.herb)
@@ -384,18 +443,6 @@ const selectedRxSummary = computed(() =>
     .join('、')
 )
 
-// 在勾选框旁边点「删」：该症状不再引用；取消「删」后可重新勾选引用
-function onSymptomDoom(w) {
-  if (symptomDoomed.value.includes(w)) {
-    symptomPick.value = symptomPick.value.filter((x) => x !== w)
-  }
-}
-function onHerbDoom(name) {
-  if (herbDoomed.value.includes(name)) {
-    herbPick.value = herbPick.value.filter((x) => x !== name)
-  }
-}
-
 // 舌脉类症状（来自 Top 候选证据链的 type=舌脉），引用时单独填入「中医四诊」字段
 function tongueSet() {
   const s = new Set()
@@ -410,12 +457,9 @@ function tongueSet() {
 function openQuote() {
   ensureQuotePos()
   ensureDxRows()
-  if (!orderPick.value.length) orderPick.value = ['tcm-rx']
   quoteVisible.value = true
   quoteIdx.value = 0
   pick.diagnosis = true
-  symptomDoomed.value = []
-  herbDoomed.value = []
   symptomPick.value = [...matchedAll.value]
   herbPick.value = allHerbNames()
 }
@@ -599,7 +643,6 @@ function onWinResize() {
 function selectTop(idx) {
   if (quoteIdx.value === idx) return
   quoteIdx.value = idx
-  herbDoomed.value = []
   herbPick.value = allHerbNames()
   // 切换证型时同步更新诊断区第一条中医诊断（若医生未改过）
   const t = topList.value[idx]
@@ -663,8 +706,13 @@ function applyQuote(all) {
     rxWarnings.value = quotedRx.value.warnings || []
     rxDirection.value = quotedRx.value.direction || ''
     if (!form.formula) form.formula = quotedRx.value.formula || t.formula || ''
+    // 引用药方后自动开立中药医嘱，并同步写入病历「处置」
+    if (!orderPick.value.includes('tcm-rx')) orderPick.value = [...orderPick.value, 'tcm-rx']
+    rebuildDisposal()
     done.push(`方药 ${chosen.length} 味`)
   }
+  // 已开医嘱与病历「处置」保持同步（如中药医嘱名称随方剂变化）
+  if (orderPick.value.length) rebuildDisposal()
   ElMessage.success(`已引用：${done.join('、')}（悬浮窗可继续引用或点 × 关闭）`)
 }
 
@@ -882,6 +930,7 @@ onMounted(() => {
   window.addEventListener('resize', onWinResize)
   window.addEventListener('pagehide', flushOnUnload)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('mousedown', onDocDown)
 })
 
 onBeforeUnmount(() => {
@@ -894,6 +943,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onQuoteDragUp)
   window.removeEventListener('pagehide', flushOnUnload)
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('mousedown', onDocDown)
   window.removeEventListener('pointermove', onSplitMove)
   window.removeEventListener('pointerup', onSplitUp)
   document.body.style.cursor = ''
@@ -1119,7 +1169,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="doc-row">
+            <div class="doc-row disposal-row">
               <label>处置</label>
               <div class="body">
                 <el-input
@@ -1128,7 +1178,8 @@ onBeforeUnmount(() => {
                   type="textarea"
                   :autosize="{ minRows: 3 }"
                   resize="none"
-                  placeholder="开立的检查、检验、西药、中药医嘱（可由右侧「开医嘱」填入，按检查/检验/西药/中药抬头分段）"
+                  placeholder="在右侧「开医嘱」输入名称检索并点击结果，会自动写入此处；点击此框可在右侧查看并取消已开医嘱"
+                  @focus="onDisposalFocus"
                 />
               </div>
             </div>
@@ -1202,35 +1253,66 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 开医嘱 -->
+        <!-- 开医嘱：输入名称查库 → 点击结果自动写入病历「处置」 -->
         <section class="q-pane q-order-pane side-orders">
           <div class="q-pane-head">
             <b>开医嘱</b>
-            <span class="q-pane-sub">勾选后按 检查 / 检验 / 西药 / 中药 抬头写入病历「处置」</span>
-            <button class="q-btn primary mini" :disabled="!pickedOrderCount" @click="syncOrdersToEmr">
-              填入处置（{{ pickedOrderCount }}）
-            </button>
+            <span class="q-pane-sub">输入药名 / 检查 / 检验检索，点击结果自动带入病历「处置」</span>
           </div>
-          <!-- 只保留一个搜索框：输入名称即可匹配，并显示它属于检查 / 检验 / 西药 / 中药 -->
           <div class="q-order-search">
-            <input v-model="orderKw" class="q-search" placeholder="搜索名称，自动识别：检查 / 检验 / 西药 / 中药" />
-            <span class="q-otab-all" @click="toggleAllOrders">{{ filteredAllPicked ? '取消全选' : '全选' }}</span>
+            <input
+              v-model="orderKw"
+              class="q-search"
+              placeholder="输入名称，如：胸片、血常规、氨溴索"
+              @focus="openedShow = false"
+            />
+            <span v-if="orderKw" class="q-otab-all" @click="orderKw = ''">清空</span>
           </div>
-          <div class="q-order-list">
-            <div v-if="!filteredOrders.length" class="q-order-empty">未找到匹配的医嘱（可试：胸片、血常规、氨溴索、中药）</div>
-            <label
-              v-for="o in filteredOrders"
+
+          <!-- 搜索结果：点击即开立并自动写入处置 -->
+          <div v-if="orderKw.trim()" class="q-order-list">
+            <div v-if="!suggestOrders.length" class="q-order-empty">
+              未找到「{{ orderKw.trim() }}」相关项目（可试：胸片、血常规、氨溴索、中药）
+            </div>
+            <div
+              v-for="o in suggestOrders"
               :key="o.id"
-              class="q-order-item"
-              :class="[{ on: orderPick.includes(o.id) }, 'o-' + ORDER_CLASS[o.type]]"
+              class="q-order-item sug"
+              :class="['o-' + ORDER_CLASS[o.type], { on: orderPick.includes(o.id) }]"
+              title="点击开立并自动写入病历「处置」"
+              @mousedown.prevent="addOrder(o)"
             >
-              <input type="checkbox" :checked="orderPick.includes(o.id)" @change="toggleOrderPick(o.id)" />
               <span class="q-otype">{{ o.type }}</span>
               <span class="q-oname">{{ o.name }}<em v-if="o.detail"> · {{ o.detail }}</em></span>
-            </label>
+              <span class="q-sug-act">{{ orderPick.includes(o.id) ? '已开' : '＋ 开立' }}</span>
+            </div>
           </div>
-          <div class="q-order-foot">
-            已选 {{ pickedOrderCount }} 条 · 点「填入处置」后可在病历「处置」字段继续修改
+
+          <!-- 点击病历「处置」框时显示：已开医嘱，可取消勾选即从处置移除 -->
+          <template v-else-if="openedShow">
+            <div class="q-order-opened-h">
+              病历「处置」中已开 {{ pickedOrders.length }} 项 · 取消勾选即从「处置」移除
+            </div>
+            <div class="q-order-list">
+              <div v-if="!pickedOrders.length" class="q-order-empty">病历「处置」中暂无医嘱</div>
+              <label
+                v-for="o in pickedOrders"
+                :key="o.id"
+                class="q-order-item"
+                :class="['o-' + ORDER_CLASS[o.type]]"
+                title="取消勾选即从病历「处置」移除"
+              >
+                <input type="checkbox" :checked="true" @change="removeOrder(o.id)" />
+                <span class="q-otype">{{ o.type }}</span>
+                <span class="q-oname">{{ o.name }}<em v-if="o.detail"> · {{ o.detail }}</em></span>
+              </label>
+            </div>
+            <div class="q-order-foot">已开 {{ pickedOrders.length }} 项 · 修改后记得保存病历</div>
+          </template>
+
+          <!-- 默认提示 -->
+          <div v-else class="q-order-hint">
+            在搜索框输入药名、检查或检验名称，从查库结果中点击即可开立，系统自动带入电子病历「处置」；点击病历「处置」框可查看已开项目并取消勾选。
           </div>
         </section>
       </aside>
@@ -1283,23 +1365,17 @@ onBeforeUnmount(() => {
               <span class="q-src">已选 {{ symptomPick.length }}/{{ symptomList.length }} 项 · 逐项勾选要引用的症状</span>
             </div>
             <div class="q-raw">{{ detail.raw_text }}</div>
-            <div v-if="symptomList.length" class="q-chips">
-              <span class="q-chips-lbl">图谱标准化命中（勾选要引用；不想引用可勾「删」）：</span>
-              <span
+            <div v-if="matchedAll.length" class="q-chips">
+              <span class="q-chips-lbl">图谱标准化命中（勾选要引用的）：</span>
+              <label
                 v-for="w in matchedAll"
                 :key="w"
                 class="q-pick"
-                :class="{ on: symptomPick.includes(w) && !symptomDoomed.includes(w), doomed: symptomDoomed.includes(w) }"
+                :class="{ on: symptomPick.includes(w) }"
               >
-                <label class="q-pick-main">
-                  <input v-model="symptomPick" type="checkbox" :value="w" />
-                  <span>{{ w }}</span>
-                </label>
-                <label class="q-pick-del" title="删除该症状，不引用">
-                  <input v-model="symptomDoomed" type="checkbox" :value="w" @change="onSymptomDoom(w)" />
-                  <i>删</i>
-                </label>
-              </span>
+                <input v-model="symptomPick" type="checkbox" :value="w" />
+                <span>{{ w }}</span>
+              </label>
             </div>
             <div class="q-note">引用后填入病历：主诉、现病史（所选症状）；舌脉类症状填入「中医四诊」</div>
           </div>
@@ -1362,20 +1438,19 @@ onBeforeUnmount(() => {
             <table v-if="quotedRx.items && quotedRx.items.length" class="q-rx-table">
               <thead>
                 <tr>
-                  <th class="c-pick">引用</th>
+                  <th class="c-pick"></th>
                   <th>药味</th>
                   <th class="w-48">君臣</th>
                   <th class="w-56">剂量</th>
                   <th class="w-56">性味</th>
                   <th>功效</th>
-                  <th class="c-pick">删除</th>
                 </tr>
               </thead>
               <tbody>
                 <tr
                   v-for="it in quotedRx.items"
                   :key="it.herb"
-                  :class="{ picked: herbPick.includes(it.herb) && !herbDoomed.includes(it.herb), doomed: herbDoomed.includes(it.herb) }"
+                  :class="{ picked: herbPick.includes(it.herb) }"
                 >
                   <td class="c-pick">
                     <input v-model="herbPick" type="checkbox" :value="it.herb" :aria-label="'引用 ' + it.herb" />
@@ -1390,18 +1465,9 @@ onBeforeUnmount(() => {
                   <td>{{ it.dose }}{{ it.unit || 'g' }}</td>
                   <td>{{ it.nature }}</td>
                   <td class="q-eff">{{ it.effect }}</td>
-                  <td class="c-pick">
-                    <label class="q-pick-del" title="删除该药味，不引用">
-                      <input v-model="herbDoomed" type="checkbox" :value="it.herb" @change="onHerbDoom(it.herb)" />
-                      <i>删</i>
-                    </label>
-                  </td>
                 </tr>
               </tbody>
             </table>
-            <div v-if="!rxList.length && quotedRx.items && quotedRx.items.length" class="q-rx-empty">
-              已删除全部药味，本次不会引用方药
-            </div>
             <div v-if="quotedRx.modifications_applied && quotedRx.modifications_applied.length" class="q-mods">
               <span class="q-chips-lbl">随证加减：</span>
               <span v-for="m in quotedRx.modifications_applied" :key="m.add" class="q-chip g">
@@ -1412,7 +1478,7 @@ onBeforeUnmount(() => {
               <div v-for="(w, i) in quotedRx.warnings" :key="i" class="warn-item" :class="w.level">{{ w.message }}</div>
             </div>
             <div class="q-note">
-              引用后写入病历「处置」中的中药医嘱（仅引用勾选的 {{ herbPick.length }} 味；勾「删」的药味不会引用）
+              引用后自动开立中药医嘱并写入病历「处置」（仅引用勾选的 {{ herbPick.length }} 味）
             </div>
             <div v-if="quotedRx.disclaimer" class="q-disclaimer">{{ quotedRx.disclaimer }}</div>
           </div>
@@ -2499,6 +2565,48 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: #98a3ae;
 }
+/* 开医嘱：检索结果可点击开立 / 已开列表头 / 默认提示 */
+.q-order-item.sug {
+  cursor: pointer;
+}
+.q-order-item.sug.on {
+  background: #eef7ee;
+}
+.q-sug-act {
+  flex: none;
+  font-size: 11px;
+  color: #1f6fd0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.q-order-item.sug.on .q-sug-act {
+  color: #35794a;
+}
+.q-order-opened-h {
+  flex: none;
+  font-size: 11.5px;
+  color: #4a5d70;
+  background: #f2f8ff;
+  border: 1px solid #d6e6f8;
+  border-radius: 3px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+}
+.q-order-hint {
+  flex: 1;
+  min-height: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 14px 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #9aa6b3;
+  background: #fbfcfe;
+  border: 1px dashed #e2e9f2;
+  border-radius: 4px;
+}
 .q-block {
   background: #fff;
   border: 1px solid #e1e8f1;
@@ -2573,14 +2681,15 @@ onBeforeUnmount(() => {
 .q-pick {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   font-size: 11px;
   line-height: 1.7;
-  padding: 0 4px 0 4px;
+  padding: 0 6px 0 4px;
   border-radius: 3px;
   background: #f4f7fb;
   border: 1px solid #e2e8f0;
   color: #7a8794;
+  cursor: pointer;
   user-select: none;
   white-space: nowrap;
   transition: background 0.12s, border-color 0.12s, color 0.12s;
@@ -2596,65 +2705,11 @@ onBeforeUnmount(() => {
   accent-color: #1f6fd0;
   cursor: pointer;
 }
-.q-pick-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  cursor: pointer;
-}
-/* 勾选框旁边的「删」：勾上后该项不引用 */
-.q-pick-del {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  margin-left: 3px;
-  padding-left: 4px;
-  border-left: 1px solid #d5e0ec;
-  color: #9aa6b3;
-  font-size: 10px;
-  cursor: pointer;
-}
-.q-pick-del input {
-  width: 12px;
-  height: 12px;
-  accent-color: #d9534f;
-}
-.q-pick-del i {
-  font-style: normal;
-}
-.q-pick-del:has(input:checked) {
-  color: #d9534f;
-  font-weight: 600;
-}
-.q-pick:has(.q-pick-del input:checked),
-.q-pick.doomed {
-  opacity: 0.62;
-  background: #faf3f3;
-  border-color: #f0d6d6;
-}
-.q-pick:has(.q-pick-del input:checked) .q-pick-main span,
-.q-pick.doomed .q-pick-main span {
-  text-decoration: line-through;
-}
 .q-pick.on {
   background: #e3eefc;
   border-color: #9cc1ec;
   color: #1c5fae;
   font-weight: 600;
-}
-.q-rx-table .q-pick-del {
-  border-left: none;
-  margin-left: 0;
-  padding-left: 0;
-}
-.q-rx-table tr.picked:has(.q-pick-del input:checked) td,
-.q-rx-table tr.doomed td {
-  color: #b0b8c2;
-  text-decoration: line-through;
-}
-.q-rx-table tr.picked:has(.q-pick-del input:checked) td.c-pick,
-.q-rx-table tr.doomed td.c-pick {
-  text-decoration: none;
 }
 .q-top {
   border: 1px solid #e4e9f0;
