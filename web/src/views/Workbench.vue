@@ -405,11 +405,11 @@ function onDisposalFocus() {
   orderKw.value = ''
 }
 
-// 点击「处置」与「开医嘱」以外的区域时，收起已开列表
+// 点击「处置」「开医嘱」及「改用法」弹框以外的区域时，收起已开列表
 function onDocDown(e) {
   if (!openedShow.value) return
   const t = e.target
-  if (t && t.closest && (t.closest('.q-order-pane') || t.closest('.disposal-row'))) return
+  if (t && t.closest && (t.closest('.q-order-pane') || t.closest('.disposal-row') || t.closest('.ord-dlg'))) return
   openedShow.value = false
 }
 
@@ -1452,24 +1452,26 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 点击病历「处置」框时显示：已开医嘱，可取消勾选即从处置移除 -->
+          <!-- 点击病历「处置」框时显示：已开医嘱，勾选取消才移除；双击或点「改用法」修改剂量用法 -->
           <template v-else-if="openedShow">
             <div class="q-order-opened-h">
-              病历「处置」中已开 {{ pickedOrders.length }} 项 · 取消勾选即从「处置」移除
+              已开 {{ pickedOrders.length }} 项 · 勾选取消即移除，双击药品可改用法
             </div>
             <div class="q-order-list">
               <div v-if="!pickedOrders.length" class="q-order-empty">病历「处置」中暂无医嘱</div>
-              <label
+              <div
                 v-for="o in pickedOrders"
                 :key="o.id"
-                class="q-order-item"
+                class="q-order-item picked"
                 :class="['o-' + ORDER_CLASS[o.type]]"
-                title="取消勾选即从病历「处置」移除"
+                title="双击修改用法用量；取消勾选即从病历「处置」移除"
+                @dblclick.prevent="askOrder(o)"
               >
-                <input type="checkbox" :checked="true" @change="removeOrder(o.id)" />
+                <input type="checkbox" :checked="true" title="取消勾选即从「处置」移除" @change="removeOrder(o.id)" />
                 <span class="q-otype">{{ o.type }}</span>
                 <span class="q-oname">{{ o.name }}<em v-if="o.detail"> · {{ o.detail }}</em></span>
-              </label>
+                <span class="q-sug-act q-edit" title="修改用法用量" @click.stop="askOrder(o)">改用法</span>
+              </div>
             </div>
             <div class="q-order-foot">已开 {{ pickedOrders.length }} 项 · 修改后记得保存病历</div>
           </template>
@@ -2949,6 +2951,17 @@ onBeforeUnmount(() => {
 /* 开医嘱：检索结果可点击开立 / 已开列表头 / 默认提示 */
 .q-order-item.sug {
   cursor: pointer;
+}
+.q-order-item.picked {
+  cursor: default;
+  user-select: none;
+}
+.q-edit {
+  padding: 0 4px;
+  border-radius: 3px;
+}
+.q-edit:hover {
+  background: #e3efff;
 }
 .q-order-item.sug.on {
   background: #eef7ee;
