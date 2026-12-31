@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 
@@ -161,7 +161,16 @@ const orderLib = computed(() => (orderDict.value.length ? orderDict.value : FALL
 const extraOrders = ref([])
 const orderKw = ref('')
 const orderPick = ref([]) // 当前已开医嘱 id
+const orderUsage = ref({}) // id → 医生自己填写的用法用量 / 备注（不由字典库自带）
 const openedShow = ref(false) // 点击病历「处置」框时，开医嘱面板显示已开医嘱列表
+// 点击搜索结果后弹出的「填用法」小框
+const orderAsk = ref(null)
+const orderAskUsage = ref('')
+const orderAskInput = ref(null)
+const orderAskIsLab = computed(() => orderAsk.value && ['检查', '检验'].includes(orderAsk.value.type))
+const orderAskPlaceholder = computed(() =>
+  orderAskIsLab.value ? '备注 / 部位 / 注意事项（选填）' : '如：口服 30mg 每日3次'
+)
 
 async function loadOrders() {
   try {
@@ -185,14 +194,17 @@ const tcmOrder = computed(() => {
   }
 })
 // 医嘱名称全局去重（同名检查/药品只保留一条，搜索时自动带出所属类型）
+// 用法用量一律取医生自己填写的（orderUsage），字典库自带的 detail 只作检索资料，不写入病历
 const orderList = computed(() => {
   const seen = new Set()
-  return [tcmOrder.value, ...orderLib.value, ...extraOrders.value].filter((o) => {
-    const key = o.name.trim()
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+  return [tcmOrder.value, ...orderLib.value, ...extraOrders.value]
+    .map((o) => ({ ...o, detail: o.id === 'tcm-rx' ? orderUsage.value[o.id] || o.detail : orderUsage.value[o.id] || '' }))
+    .filter((o) => {
+      const key = o.name.trim()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
 })
 // 搜索建议：输入关键字查库（与后端 _score 一致的匹配规则），名称精确 > 前缀 > 包含 > 别名 > 用法 > 类型
 const suggestOrders = computed(() => {
@@ -248,13 +260,40 @@ function rebuildDisposal() {
   form.disposal = blocks.join('\n')
 }
 
-// 点击搜索结果：立即开立并自动写入病历「处置」
-function addOrder(o) {
+// 点击搜索结果：先弹框让医生自己填用法用量，确认后才开立并写入病历「处置」
+function askOrder(o) {
   if (!o) return
+  orderAsk.value = o
+  // 再次点击已开项目时回填医生之前填写的用法，便于修改；首次开立（库项目）时留空，不自带
+  orderAskUsage.value = o.id === 'tcm-rx' ? orderUsage.value[o.id] || o.detail || '' : orderUsage.value[o.id] || ''
+  nextTick(() => {
+    if (orderAskInput.value) {
+      orderAskInput.value.focus()
+      orderAskInput.value.select()
+    }
+  })
+}
+
+function cancelAsk() {
+  orderAsk.value = null
+  orderAskUsage.value = ''
+}
+
+function confirmAsk() {
+  const o = orderAsk.value
+  if (!o) return
+  const usage = orderAskUsage.value.trim()
+  if (!orderAskIsLab.value && !usage) {
+    ElMessage.warning('请填写用法用量，如：口服 30mg 每日3次')
+    return
+  }
+  orderUsage.value = { ...orderUsage.value, [o.id]: usage }
   if (!orderPick.value.includes(o.id)) orderPick.value = [...orderPick.value, o.id]
   rebuildDisposal()
+  orderAsk.value = null
+  orderAskUsage.value = ''
   orderKw.value = ''
-  ElMessage.success(`已开立：${o.name}（${o.type}），已自动写入病历「处置」`)
+  ElMessage.success(`已开立：${o.name}（${o.type}），已写入病历「处置」`)
 }
 
 // 取消勾选：从已开医嘱与病历「处置」中移除
@@ -356,10 +395,12 @@ function applyEmr(rec) {
   // 回填已开医嘱（点击「处置」框时可看到并取消勾选）
   orderPick.value = []
   extraOrders.value = []
+  orderUsage.value = {}
   const ords = rx.orders || []
   for (const o of ords) {
     if (!o || !o.id) continue
     orderPick.value.push(o.id)
+    if (o.id !== 'tcm-rx') orderUsage.value[o.id] = o.detail || ''
     if (o.id !== 'tcm-rx' && !orderList.value.some((x) => x.id === o.id)) {
       extraOrders.value.push({
         id: o.id,
@@ -1282,11 +1323,11 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 开医嘱：输入名称查库 → 点击结果自动写入病历「处置」 -->
+        <!-- 开医嘱：输入名称查库 → 点击结果弹出「填用法」小框 → 确认后写入病历「处置」 -->
         <section class="q-pane q-order-pane side-orders">
           <div class="q-pane-head">
             <b>开医嘱</b>
-            <span class="q-pane-sub">输入药名 / 检查 / 检验检索，点击结果自动带入病历「处置」</span>
+            <span class="q-pane-sub">输入药名 / 检查 / 检验检索，点击结果填写用法后带入病历「处置」</span>
             <span v-if="orderLibReady" class="q-lib-badge" :title="`后端医嘱字典库：检查 / 检验 / 西药 / 中药 共 ${orderDict.length} 项`">字典库 {{ orderDict.length }} 项</span>
           </div>
           <div class="q-order-search">
@@ -1299,7 +1340,7 @@ onBeforeUnmount(() => {
             <span v-if="orderKw" class="q-otab-all" @click="orderKw = ''">清空</span>
           </div>
 
-          <!-- 搜索结果：点击即开立并自动写入处置 -->
+          <!-- 搜索结果：只显示项目名，点击弹框由医生自己填用法 -->
           <div v-if="orderKw.trim()" class="q-order-list">
             <div v-if="!suggestOrders.length" class="q-order-empty">
               未找到「{{ orderKw.trim() }}」相关项目（可试：胸片、血常规、氨溴索、连花清瘟）
@@ -1309,12 +1350,12 @@ onBeforeUnmount(() => {
               :key="o.id"
               class="q-order-item sug"
               :class="['o-' + ORDER_CLASS[o.type], { on: orderPick.includes(o.id) }]"
-              title="点击开立并自动写入病历「处置」"
-              @mousedown.prevent="addOrder(o)"
+              :title="orderPick.includes(o.id) ? '已开立，点击可修改用法用量' : '点击后填写用法用量，确认即写入病历「处置」'"
+              @mousedown.prevent="askOrder(o)"
             >
               <span class="q-otype">{{ o.type }}</span>
-              <span class="q-oname">{{ o.name }}<em v-if="o.detail"> · {{ o.detail }}</em></span>
-              <span class="q-sug-act">{{ orderPick.includes(o.id) ? '已开' : '＋ 开立' }}</span>
+              <span class="q-oname">{{ o.name }}</span>
+              <span class="q-sug-act">{{ orderPick.includes(o.id) ? '已开 · 改用法' : '＋ 开立' }}</span>
             </div>
           </div>
 
@@ -1342,7 +1383,7 @@ onBeforeUnmount(() => {
 
           <!-- 默认提示 -->
           <div v-else class="q-order-hint">
-            在搜索框输入药名、检查或检验名称，从查库结果中点击即可开立，系统自动带入电子病历「处置」；点击病历「处置」框可查看已开项目并取消勾选。
+            在搜索框输入药名、检查或检验名称，点击查库结果后弹出小框填写用法用量，确定即带入电子病历「处置」；点击病历「处置」框可查看已开项目并取消勾选，再次点击已开项目可修改用法。
           </div>
         </section>
       </aside>
@@ -1528,6 +1569,34 @@ onBeforeUnmount(() => {
           @pointerdown="onResizeDown(d, $event)"
         ></div>
       </div>
+  </div>
+
+  <!-- 开医嘱「填用法」小框：点击搜索结果后弹出，由医生自己填写用法用量 -->
+  <div v-if="orderAsk" class="ord-dlg-mask no-print" @mousedown.self="cancelAsk">
+    <div class="ord-dlg" role="dialog" aria-modal="true">
+      <div class="ord-dlg-h" :class="'o-' + ORDER_CLASS[orderAsk.type]">
+        <span class="q-otype">{{ orderAsk.type }}</span>
+        <b class="ord-dlg-title">{{ orderAsk.name }}</b>
+      </div>
+      <div class="ord-dlg-l">
+        {{ orderAskIsLab ? '备注 / 部位 / 注意事项（选填）' : '用法用量' }}<i v-if="!orderAskIsLab">*</i>
+      </div>
+      <input
+        ref="orderAskInput"
+        v-model="orderAskUsage"
+        class="ord-dlg-inp"
+        :placeholder="orderAskPlaceholder"
+        @keydown.enter="confirmAsk"
+        @keydown.esc="cancelAsk"
+      />
+      <div class="ord-dlg-note">
+        将写入病历「处置」：<span>{{ orderAsk.name }}<template v-if="orderAskUsage.trim()">　{{ orderAskUsage.trim() }}</template></span>
+      </div>
+      <div class="ord-dlg-f">
+        <button class="q-btn" @click="cancelAsk">取消</button>
+        <button class="q-btn primary" @click="confirmAsk">确定开立</button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -2311,6 +2380,83 @@ onBeforeUnmount(() => {
   border-radius: 9px;
   white-space: nowrap;
   cursor: default;
+}
+
+/* 开医嘱「填用法」小框 */
+.ord-dlg-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 4500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(16, 34, 56, 0.32);
+}
+.ord-dlg {
+  width: 400px;
+  max-width: 92vw;
+  padding: 16px 18px 14px;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(12, 34, 60, 0.28);
+}
+.ord-dlg-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ord-dlg-title {
+  font-size: 15px;
+  line-height: 1.4;
+  color: #14283f;
+}
+.ord-dlg-l {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #5a6b7d;
+}
+.ord-dlg-l i {
+  margin-left: 2px;
+  font-style: normal;
+  color: #e15555;
+}
+.ord-dlg-inp {
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13.5px;
+  color: #14283f;
+  background: #fbfdff;
+  border: 1px solid #cdd9e6;
+  border-radius: 7px;
+  outline: none;
+}
+.ord-dlg-inp:focus {
+  background: #fff;
+  border-color: #2f7be0;
+  box-shadow: 0 0 0 2px rgba(47, 123, 224, 0.15);
+}
+.ord-dlg-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #55677a;
+  background: #f5f8fc;
+  border: 1px dashed #d6e2ef;
+  border-radius: 6px;
+  word-break: break-all;
+}
+.ord-dlg-note span {
+  color: #1c2b3a;
+}
+.ord-dlg-f {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
 }
 .q-btn.mini {
   height: 24px;
