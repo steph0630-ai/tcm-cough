@@ -35,6 +35,14 @@ class EmrReq(BaseModel):
     preconsult_id: str
     chief_complaint: str | None = None
     present_illness: str | None = None
+    past_history: str | None = None
+    family_history: str | None = None
+    vital_signs: str | None = None
+    physical_exam: str | None = None
+    specialty_exam: str | None = None
+    tcm_four_diagnosis: str | None = None
+    syndrome_basis: str | None = None
+    auxiliary_exam: str | None = None
     tongue_pulse: str | None = None
     final_syndrome: str | None = None
     treatment: str | None = None

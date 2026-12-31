@@ -57,16 +57,25 @@ const modalStyle = computed(() => {
 // 八向缩放手柄（四边 + 四角，像桌面窗口一样）
 const RESIZE_DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
-// 电子病历：进入时全部为空，由医生填写或从手机端结果引用
+// 电子病历：字段顺序 主诉→现病史→既往史→家族史→生命体征→体格检查→专科检查→中医四诊→辨证依据→治则治法→辅助检查→诊断→处置
+// 进入时全部为空，由医生填写或从手机端结果引用
 const form = reactive({
   chief_complaint: '',
   present_illness: '',
-  tongue_pulse: '',
-  final_syndrome: '',
+  past_history: '',
+  family_history: '',
+  vital_signs: '',
+  physical_exam: '',
+  specialty_exam: '',
+  tcm_four_diagnosis: '',
+  syndrome_basis: '',
   treatment: '',
-  formula: '',
+  auxiliary_exam: '',
   diagnosis: '',
-  disposal: ''
+  disposal: '',
+  // 内部保留：证型与方剂名（用于审核对比 / 开中药医嘱，不在文书单独占一行）
+  final_syndrome: '',
+  formula: ''
 })
 
 // ---------------- 悬浮窗右上：诊断 ----------------
@@ -86,6 +95,18 @@ function ensureDxRows() {
   dxRows.value = [{ id: ++dxSeq, type: '中医', name: t.syndrome ? `咳嗽病 · ${t.syndrome}` : '' }]
 }
 // 从病历「诊断」字段还原诊断表格（再次进入已保存病历时使用）
+// 病历不再单列「证型」行，归档前从诊断表格/诊断字段兜底补齐内部证型
+function ensureSyndrome() {
+  if (form.final_syndrome.trim()) return
+  const tcm = dxRows.value.find((r) => r.type === '中医' && (r.name || '').trim())
+  if (tcm) {
+    form.final_syndrome = tcm.name.split(/[·・\-—]/).pop().trim()
+    return
+  }
+  const m = (form.diagnosis || '').match(/中医[：:]\s*([^；;\n]+)/)
+  if (m) form.final_syndrome = m[1].split(/[·・\-—]/).pop().trim()
+}
+
 function restoreDxRows(text) {
   const rows = []
   for (const part of (text || '').split(/[；;\n]/)) {
@@ -111,6 +132,11 @@ function syncDxToEmr() {
     return
   }
   form.diagnosis = txt
+  // 诊断同步时顺带补全内部证型（取中医诊断行，如「咳嗽病 · 风寒袭肺证」→ 风寒袭肺证）
+  if (!form.final_syndrome.trim()) {
+    const tcm = dxRows.value.find((r) => r.type === '中医' && (r.name || '').trim())
+    if (tcm) form.final_syndrome = tcm.name.split(/[·・\-—]/).pop().trim()
+  }
   ElMessage.success('诊断已同步到电子病历「诊断」字段')
 }
 
@@ -363,7 +389,7 @@ const selectedRxSummary = computed(() =>
     .join('、')
 )
 
-// 舌脉类症状（来自 Top 候选证据链的 type=舌脉），引用时单独填入舌象脉象字段
+// 舌脉类症状（来自 Top 候选证据链的 type=舌脉），引用时单独填入「中医四诊」字段
 function tongueSet() {
   const s = new Set()
   for (const t of topList.value) {
@@ -607,7 +633,7 @@ function applyQuote(all) {
       form.chief_complaint = briefFromText(general.join('，'))
       form.present_illness = general.join('，')
     }
-    if (tp.length) form.tongue_pulse = tp.join('、')
+    if (tp.length) form.tcm_four_diagnosis = tp.join('、')
     done.push(`症状 ${useSym.length} 项`)
   }
   if (useDx) {
@@ -615,6 +641,9 @@ function applyQuote(all) {
     form.treatment = t.treatment || ''
     form.formula = t.formula || ''
     if (dxSummary.value) form.diagnosis = dxSummary.value
+    // 辨证依据：用手机端辨证证据链自动生成，医生可继续修改
+    const ev = (t.evidence || []).map((e) => `${e.symptom}（${e.type}）`).join('、')
+    if (ev) form.syndrome_basis = `${t.syndrome || ''}${t.syndrome ? '：' : ''}${ev}`
     done.push('诊断')
   }
   if (useRx.length) {
@@ -709,6 +738,7 @@ function buildItems() {
 
 async function archive() {
   if (archived.value) return
+  ensureSyndrome()
   const missing = []
   if (!form.final_syndrome.trim()) missing.push('中医诊断（证型）')
   if (!rxItems.value.length) missing.push('饮片处方')
@@ -738,6 +768,7 @@ async function archive() {
 
 async function saveEmr() {
   if (saving.value) return
+  if (!archived.value) ensureSyndrome()
   saving.value = true
   try {
     emr.value = await api.saveEmr(emrPayload())
@@ -865,21 +896,19 @@ onBeforeUnmount(() => {
           <div class="doc-paper">
             <h2 class="doc-title">中医门诊病历</h2>
             <div class="doc-sub">
-              科室：呼吸内科（中医）　病历号：{{ emr?.id ?? '待生成' }}　状态：{{ archived ? '已归档' : '待归档' }}　仅供科研演示
+              中医门诊病历 · 呼吸内科（中医）　仅供科研演示
             </div>
 
-            <div class="doc-row">
-              <label>诊断</label>
-              <div class="body">
-                <el-input
-                  v-model="form.diagnosis"
-                  class="doc-input"
-                  type="textarea"
-                  :autosize="{ minRows: 1 }"
-                  resize="none"
-                  placeholder="如：中医：咳嗽病 · 风寒袭肺证；西医：急性支气管炎（可由悬浮窗右上「诊断」同步）"
-                />
-              </div>
+            <!-- 患者基本信息（随手机端预问诊带入病历） -->
+            <div class="emr-patient">
+              <div class="ep-cell"><label>姓名</label><span>{{ patientName }}</span></div>
+              <div class="ep-cell"><label>性别</label><span>{{ patientSex }}</span></div>
+              <div class="ep-cell"><label>年龄</label><span>{{ patientAge }}</span></div>
+              <div class="ep-cell"><label>就诊单号</label><span>{{ detail.code }}</span></div>
+              <div class="ep-cell"><label>科室</label><span>呼吸内科（中医）</span></div>
+              <div class="ep-cell"><label>就诊时间</label><span>{{ detail.created_at }}</span></div>
+              <div class="ep-cell"><label>病历号</label><span>{{ emr?.id ?? '待生成' }}</span></div>
+              <div class="ep-cell"><label>状态</label><span>{{ archived ? '已归档' : '待归档' }}</span></div>
             </div>
 
             <div class="doc-row">
@@ -911,44 +940,153 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="doc-row">
-              <label>舌象脉象</label>
+              <label>既往史</label>
               <div class="body">
                 <el-input
-                  v-model="form.tongue_pulse"
+                  v-model="form.past_history"
                   class="doc-input"
                   type="textarea"
                   :autosize="{ minRows: 1 }"
                   resize="none"
-                  placeholder="舌象、脉象"
+                  placeholder="既往疾病、手术外伤、输血、过敏史、预防接种等"
                 />
               </div>
             </div>
 
             <div class="doc-row">
-              <label>中医辨证<em v-if="isEdited('syndrome')" class="mod-dot">已改</em></label>
+              <label>家族史</label>
               <div class="body">
-                <el-input v-model="form.final_syndrome" class="doc-input" placeholder="证型，如：风寒袭肺证" />
+                <el-input
+                  v-model="form.family_history"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 1 }"
+                  resize="none"
+                  placeholder="家族中类似疾病、遗传病、传染病史等"
+                />
               </div>
             </div>
 
             <div class="doc-row">
-              <label>治法<em v-if="isEdited('treatment')" class="mod-dot">已改</em></label>
+              <label>生命体征</label>
               <div class="body">
-                <el-input v-model="form.treatment" class="doc-input" placeholder="治法，如：疏风散寒，宣肺止咳" />
+                <el-input
+                  v-model="form.vital_signs"
+                  class="doc-input"
+                  placeholder="T 36.8℃　P 78次/分　R 18次/分　BP 120/80mmHg"
+                />
               </div>
             </div>
 
             <div class="doc-row">
-              <label>方剂<em v-if="isEdited('formula')" class="mod-dot">已改</em></label>
+              <label>体格检查</label>
               <div class="body">
-                <el-input v-model="form.formula" class="doc-input" placeholder="代表方，如：三拗汤合止嗽散" />
+                <el-input
+                  v-model="form.physical_exam"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 2 }"
+                  resize="none"
+                  placeholder="一般情况、皮肤黏膜、心肺腹查体等"
+                />
               </div>
             </div>
 
             <div class="doc-row">
-              <label>饮片处方<em v-if="isEdited('prescription')" class="mod-dot">已改</em></label>
+              <label>专科检查</label>
               <div class="body">
-                <div class="rx-box">
+                <el-input
+                  v-model="form.specialty_exam"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 2 }"
+                  resize="none"
+                  placeholder="咽部、扁桃体、肺部听诊等专科体征"
+                />
+              </div>
+            </div>
+
+            <div class="doc-row">
+              <label>中医四诊</label>
+              <div class="body">
+                <el-input
+                  v-model="form.tcm_four_diagnosis"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 2 }"
+                  resize="none"
+                  placeholder="望、闻、问、切：舌象、脉象等（引用手机端舌脉结果自动填入）"
+                />
+              </div>
+            </div>
+
+            <div class="doc-row">
+              <label>辨证依据<em v-if="isEdited('syndrome')" class="mod-dot">已改</em></label>
+              <div class="body">
+                <el-input
+                  v-model="form.syndrome_basis"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 2 }"
+                  resize="none"
+                  placeholder="主症、舌脉等辨证依据（引用手机端辨证结果自动填入）"
+                />
+              </div>
+            </div>
+
+            <div class="doc-row">
+              <label>治则治法<em v-if="isEdited('treatment')" class="mod-dot">已改</em></label>
+              <div class="body">
+                <el-input v-model="form.treatment" class="doc-input" placeholder="如：疏风散寒，宣肺止咳" />
+              </div>
+            </div>
+
+            <div class="doc-row">
+              <label>辅助检查</label>
+              <div class="body">
+                <el-input
+                  v-model="form.auxiliary_exam"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 2 }"
+                  resize="none"
+                  placeholder="检查、检验结果（开立的检查/检验医嘱见「处置」）"
+                />
+              </div>
+            </div>
+
+            <div class="doc-row">
+              <label>诊断</label>
+              <div class="body">
+                <el-input
+                  v-model="form.diagnosis"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 1 }"
+                  resize="none"
+                  placeholder="如：中医：咳嗽病 · 风寒袭肺证；西医：急性支气管炎（可由右侧「诊断」面板同步）"
+                />
+              </div>
+            </div>
+
+            <div class="doc-row">
+              <label>处置</label>
+              <div class="body">
+                <el-input
+                  v-model="form.disposal"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 3 }"
+                  resize="none"
+                  placeholder="开立的检查、检验、西药、中药医嘱（可由右侧「开医嘱」填入，按检查/检验/西药/中药抬头分段）"
+                />
+                <div class="rx-box rx-sub">
+                  <div class="rx-sub-head">
+                    <span class="rx-sub-title">中药饮片处方</span>
+                    <el-input v-model="form.formula" class="doc-input formula-in" placeholder="方剂名，如：三拗汤合止嗽散" />
+                    <em v-if="isEdited('formula')" class="mod-dot">已改</em>
+                    <em v-if="isEdited('prescription')" class="mod-dot">已改</em>
+                  </div>
                   <table v-if="rxItems.length" class="rx-edit">
                     <thead>
                       <tr>
@@ -1017,20 +1155,6 @@ onBeforeUnmount(() => {
                     <div v-for="(w, i) in rxWarnings" :key="i" class="warn-item" :class="w.level">{{ w.message }}</div>
                   </div>
                 </div>
-              </div>
-            </div>
-
-            <div class="doc-row">
-              <label>处置</label>
-              <div class="body">
-                <el-input
-                  v-model="form.disposal"
-                  class="doc-input"
-                  type="textarea"
-                  :autosize="{ minRows: 3 }"
-                  resize="none"
-                  placeholder="开立的检查、检验、西药、中药医嘱（可由悬浮窗右下「开医嘱」填入，按检查/检验/西药/中药抬头分段）"
-                />
               </div>
             </div>
 
@@ -1200,7 +1324,7 @@ onBeforeUnmount(() => {
                 <span>{{ w }}</span>
               </label>
             </div>
-            <div class="q-note">引用后填入病历：主诉、现病史（所选症状）；舌象脉象类症状填入舌象脉象</div>
+            <div class="q-note">引用后填入病历：主诉、现病史（所选症状）；舌脉类症状填入「中医四诊」</div>
           </div>
 
           <!-- 2. 诊断结果 -->
@@ -1237,7 +1361,7 @@ onBeforeUnmount(() => {
                 互斥证据：{{ (t.conflict_pairs || []).map((p) => p.join(' × ')).join('；') }}
               </div>
             </div>
-            <div class="q-note">引用后填入病历：中医辨证、治法、方剂；同时把右侧「诊断」同步到病历「诊断」字段</div>
+            <div class="q-note">引用后填入病历：辨证依据、治则治法、诊断（证型与方剂同步用于审核对比和开中药医嘱）</div>
           </div>
 
           <!-- 3. 建议药方 -->
@@ -1481,6 +1605,44 @@ onBeforeUnmount(() => {
   margin-bottom: 10px;
   align-items: flex-start;
 }
+/* 病历抬头：患者基本信息（来自手机端预问诊） */
+.emr-patient {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: 1px solid #d8e0ea;
+  border-radius: 3px;
+  margin-bottom: 16px;
+  font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  color: #2c3e50;
+  background: #fafcff;
+}
+.ep-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-right: 1px solid #e6ebf2;
+  border-bottom: 1px solid #e6ebf2;
+  min-width: 0;
+}
+.ep-cell:nth-child(4n) {
+  border-right: none;
+}
+.ep-cell:nth-last-child(-n + 4) {
+  border-bottom: none;
+}
+.ep-cell label {
+  flex: none;
+  color: #7c8a99;
+  font-size: 11px;
+}
+.ep-cell span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
 .doc-row > label {
   flex: none;
   width: 82px;
@@ -1549,6 +1711,31 @@ onBeforeUnmount(() => {
   padding: 6px 8px 7px;
   background: #fcfdff;
   font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+/* 处置字段下的中药饮片处方 */
+.rx-sub {
+  margin-top: 8px;
+}
+.rx-sub-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed #e2e8f0;
+}
+.rx-sub-title {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: #33475b;
+}
+.formula-in {
+  flex: 1;
+  max-width: 320px;
+}
+.formula-in :deep(.el-input__wrapper) {
+  padding: 0 4px;
 }
 .rx-edit {
   width: 100%;

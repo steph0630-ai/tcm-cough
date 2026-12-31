@@ -121,14 +121,16 @@ def _create_emr_from_ai(conn, preconsult_id: str, doctor_id: int, raw_text: str,
         e["symptom"] for e in top.get("evidence", []) if e.get("type") == "舌脉"
     )
     cur = conn.execute(
-        "INSERT INTO emr_record (preconsult_id, doctor_id, chief_complaint, present_illness, tongue_pulse,"
-        " final_syndrome, treatment, formula, diagnosis, disposal, herbs_text, prescription_json, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO emr_record (preconsult_id, doctor_id, chief_complaint, present_illness,"
+        " tcm_four_diagnosis, tongue_pulse, final_syndrome, treatment, formula, diagnosis, disposal,"
+        " herbs_text, prescription_json, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             preconsult_id,
             doctor_id,
             raw_text[:200],
             raw_text,
+            tongue_pulse,
             tongue_pulse,
             final["syndrome"],
             final["treatment"],
@@ -157,7 +159,9 @@ def upsert_emr(doctor_id: int, payload: dict) -> dict:
             raise ApiError("预问诊单不存在", code=404, status_code=404)
         row = conn.execute("SELECT * FROM emr_record WHERE preconsult_id = ?", (preconsult_id,)).fetchone()
         editable = (
-            "chief_complaint", "present_illness", "tongue_pulse", "final_syndrome",
+            "chief_complaint", "present_illness", "past_history", "family_history",
+            "vital_signs", "physical_exam", "specialty_exam", "tcm_four_diagnosis",
+            "syndrome_basis", "auxiliary_exam", "tongue_pulse", "final_syndrome",
             "treatment", "formula", "diagnosis", "disposal", "herbs_text", "prescription_json",
         )
         if row:
@@ -170,25 +174,17 @@ def upsert_emr(doctor_id: int, payload: dict) -> dict:
                 )
             emr_id = row["id"]
         else:
+            # 中医四诊未单独填写时沿用旧字段 tongue_pulse，保证与历史数据兼容
+            if payload.get("tcm_four_diagnosis") is None and payload.get("tongue_pulse") is not None:
+                payload["tcm_four_diagnosis"] = payload["tongue_pulse"]
+            cols = ["preconsult_id", "doctor_id", "created_at", *editable]
+            vals = [preconsult_id, doctor_id, models.now()] + [
+                payload.get(k, "{}" if k == "prescription_json" else "") for k in editable
+            ]
+            placeholders = ", ".join("?" for _ in cols)
             cur = conn.execute(
-                "INSERT INTO emr_record (preconsult_id, doctor_id, chief_complaint, present_illness, tongue_pulse,"
-                " final_syndrome, treatment, formula, diagnosis, disposal, herbs_text, prescription_json, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    preconsult_id,
-                    doctor_id,
-                    payload.get("chief_complaint", ""),
-                    payload.get("present_illness", ""),
-                    payload.get("tongue_pulse", ""),
-                    payload.get("final_syndrome", ""),
-                    payload.get("treatment", ""),
-                    payload.get("formula", ""),
-                    payload.get("diagnosis", ""),
-                    payload.get("disposal", ""),
-                    payload.get("herbs_text", ""),
-                    payload.get("prescription_json", "{}"),
-                    models.now(),
-                ),
+                f"INSERT INTO emr_record ({', '.join(cols)}) VALUES ({placeholders})",
+                vals,
             )
             emr_id = cur.lastrowid
         data = dict(conn.execute("SELECT * FROM emr_record WHERE id = ?", (emr_id,)).fetchone())
