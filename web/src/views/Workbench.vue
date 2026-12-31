@@ -20,7 +20,9 @@ const addHerb = ref('')
 // 圆球弹窗（患者手机端预问诊结果）
 const quoteVisible = ref(false)
 const quoteIdx = ref(0)
-const pick = reactive({ symptom: true, diagnosis: true, rx: true })
+const pick = reactive({ diagnosis: true })
+const symptomPick = ref([]) // 已勾选要引用的标准症状
+const herbPick = ref([]) // 已勾选要引用的药味
 
 // 电子病历：进入时全部为空，由医生填写或从手机端结果引用
 const form = reactive({
@@ -46,7 +48,7 @@ const quotedRx = computed(() => quoteTop.value.prescription || {})
 const archived = computed(() => detail.value?.status === 'archived')
 const statusMeta = computed(() => STATUS_META[detail.value?.status] || { label: detail.value?.status, type: 'info' })
 const pregnant = computed(() => (ai.value.flags || []).includes('pregnant'))
-const pickedCount = computed(() => ['symptom', 'diagnosis', 'rx'].filter((k) => pick[k]).length)
+const pickedCount = computed(() => (symptomPick.value.length ? 1 : 0) + (pick.diagnosis ? 1 : 0) + (herbPick.value.length ? 1 : 0))
 
 const patientName = computed(() => detail.value?.patient_name || '匿名患者')
 const patientSex = computed(() => detail.value?.patient_sex || '—')
@@ -74,13 +76,6 @@ function isEdited(key) {
   const current = key === 'prescription' ? rxSummary() : (form[EDIT_KEY[key]] || '').trim()
   if (!current) return false
   return current !== (beforeMap.value[key] || '')
-}
-
-function tongueFromEvidence(top) {
-  return (top.evidence || [])
-    .filter((e) => e.type === '舌脉')
-    .map((e) => e.symptom)
-    .join('、')
 }
 
 function briefFromText(raw) {
@@ -135,12 +130,57 @@ async function loadHerbs() {
 }
 
 // ---------------- 圆球：手机端结果 ----------------
+const matchedAll = computed(() => ai.value.matched || [])
+
+function allHerbNames() {
+  return (quotedRx.value.items || []).map((i) => i.herb)
+}
+
+const symptomAll = computed(() => matchedAll.value.length > 0 && symptomPick.value.length === matchedAll.value.length)
+const symptomIndet = computed(() => symptomPick.value.length > 0 && symptomPick.value.length < matchedAll.value.length)
+const herbAll = computed(() => {
+  const all = allHerbNames()
+  return all.length > 0 && herbPick.value.length === all.length
+})
+const herbIndet = computed(() => herbPick.value.length > 0 && herbPick.value.length < allHerbNames().length)
+const selectedRxSummary = computed(() =>
+  (quotedRx.value.items || [])
+    .filter((i) => herbPick.value.includes(i.herb))
+    .map((i) => `${i.herb}${i.dose}${i.unit || 'g'}`)
+    .join('、')
+)
+
+// 舌脉类症状（来自 Top 候选证据链的 type=舌脉），引用时单独填入舌象脉象字段
+function tongueSet() {
+  const s = new Set()
+  for (const t of topList.value) {
+    for (const e of t.evidence || []) {
+      if (e.type === '舌脉') s.add(e.symptom)
+    }
+  }
+  return s
+}
+
 function openQuote() {
-  quoteIdx.value = 0
-  pick.symptom = true
-  pick.diagnosis = true
-  pick.rx = true
   quoteVisible.value = true
+  quoteIdx.value = 0
+  pick.diagnosis = true
+  symptomPick.value = [...matchedAll.value]
+  herbPick.value = allHerbNames()
+}
+
+function selectTop(idx) {
+  if (quoteIdx.value === idx) return
+  quoteIdx.value = idx
+  herbPick.value = allHerbNames()
+}
+
+function toggleAllSymptoms(val) {
+  symptomPick.value = val ? [...matchedAll.value] : []
+}
+
+function toggleAllHerbs(val) {
+  herbPick.value = val ? allHerbNames() : []
 }
 
 function applyQuote(all) {
@@ -149,33 +189,43 @@ function applyQuote(all) {
     ElMessage.warning('手机端尚无诊断结果')
     return
   }
-  const use = all ? { symptom: true, diagnosis: true, rx: true } : { ...pick }
-  if (!use.symptom && !use.diagnosis && !use.rx) {
+  const allHerbs = quotedRx.value.items || []
+  const useSym = all
+    ? [...matchedAll.value]
+    : matchedAll.value.filter((w) => symptomPick.value.includes(w))
+  const useDx = all ? true : pick.diagnosis
+  const useRx = all
+    ? allHerbs.map((i) => i.herb)
+    : allHerbs.filter((i) => herbPick.value.includes(i.herb)).map((i) => i.herb)
+  if (!useSym.length && !useDx && !useRx.length) {
     ElMessage.warning('请至少勾选一项要引用的内容')
     return
   }
-  const raw = detail.value.raw_text || ''
+  const tongue = tongueSet()
   const done = []
-  if (use.symptom) {
-    form.chief_complaint = briefFromText(raw)
-    form.present_illness = raw
-    const tp = tongueFromEvidence(t)
-    if (tp) form.tongue_pulse = tp
-    done.push('症状')
+  if (useSym.length) {
+    const general = useSym.filter((w) => !tongue.has(w))
+    const tp = useSym.filter((w) => tongue.has(w))
+    if (general.length) {
+      form.chief_complaint = briefFromText(general.join('，'))
+      form.present_illness = general.join('，')
+    }
+    if (tp.length) form.tongue_pulse = tp.join('、')
+    done.push(`症状 ${useSym.length} 项`)
   }
-  if (use.diagnosis) {
+  if (useDx) {
     form.final_syndrome = t.syndrome || ''
     form.treatment = t.treatment || ''
     form.formula = t.formula || ''
     done.push('诊断')
   }
-  if (use.rx) {
-    const rx = t.prescription || {}
-    rxItems.value = (rx.items || []).map((i) => ({ ...i }))
-    rxWarnings.value = rx.warnings || []
-    rxDirection.value = rx.direction || ''
-    if (!form.formula) form.formula = rx.formula || t.formula || ''
-    done.push('方药')
+  if (useRx.length) {
+    const chosen = allHerbs.filter((i) => useRx.includes(i.herb))
+    rxItems.value = chosen.map((i) => ({ ...i }))
+    rxWarnings.value = quotedRx.value.warnings || []
+    rxDirection.value = quotedRx.value.direction || ''
+    if (!form.formula) form.formula = quotedRx.value.formula || t.formula || ''
+    done.push(`方药 ${chosen.length} 味`)
   }
   quoteVisible.value = false
   ElMessage.success(`已引用：${done.join('、')}`)
@@ -550,17 +600,31 @@ onMounted(() => {
 
         <div class="q-body">
           <!-- 1. 患者提供的症状 -->
-          <div class="q-block" :class="{ off: !pick.symptom }">
+          <div class="q-block" :class="{ off: !symptomPick.length }">
             <div class="q-bhead">
-              <el-checkbox v-model="pick.symptom"><b>患者提供的症状</b></el-checkbox>
-              <span class="q-src">安卓端提交</span>
+              <el-checkbox
+                :model-value="symptomAll"
+                :indeterminate="symptomIndet"
+                @change="toggleAllSymptoms"
+              >
+                <b>患者提供的症状</b>
+              </el-checkbox>
+              <span class="q-src">已选 {{ symptomPick.length }}/{{ matchedAll.length }} 项 · 逐项勾选要引用的症状</span>
             </div>
             <div class="q-raw">{{ detail.raw_text }}</div>
-            <div v-if="ai.matched && ai.matched.length" class="q-chips">
-              <span class="q-chips-lbl">图谱标准化命中 {{ ai.matched.length }} 项：</span>
-              <span v-for="w in ai.matched" :key="w" class="q-chip">{{ w }}</span>
+            <div v-if="matchedAll.length" class="q-chips">
+              <span class="q-chips-lbl">图谱标准化命中（勾选要引用的）：</span>
+              <label
+                v-for="w in matchedAll"
+                :key="w"
+                class="q-pick"
+                :class="{ on: symptomPick.includes(w) }"
+              >
+                <input v-model="symptomPick" type="checkbox" :value="w" />
+                <span>{{ w }}</span>
+              </label>
             </div>
-            <div class="q-note">引用后填入病历：主诉、现病史、舌象脉象</div>
+            <div class="q-note">引用后填入病历：主诉、现病史（所选症状）；舌象脉象类症状填入舌象脉象</div>
           </div>
 
           <!-- 2. 诊断结果 -->
@@ -574,7 +638,7 @@ onMounted(() => {
               :key="t.syndrome_id || idx"
               class="q-top"
               :class="{ on: quoteIdx === idx }"
-              @click="quoteIdx = idx"
+              @click="selectTop(idx)"
             >
               <div class="q-top-line">
                 <span class="q-radio"></span>
@@ -601,15 +665,27 @@ onMounted(() => {
           </div>
 
           <!-- 3. 建议药方 -->
-          <div class="q-block" :class="{ off: !pick.rx }">
+          <div class="q-block" :class="{ off: !herbPick.length }">
             <div class="q-bhead">
-              <el-checkbox v-model="pick.rx"><b>安卓端建议药方</b></el-checkbox>
-              <span class="q-src">{{ quoteTop.syndrome }} · {{ quotedRx.formula || '—' }}</span>
+              <el-checkbox
+                :model-value="herbAll"
+                :indeterminate="herbIndet"
+                @change="toggleAllHerbs"
+              >
+                <b>安卓端建议药方</b>
+              </el-checkbox>
+              <span class="q-src">
+                {{ quoteTop.syndrome }} · {{ quotedRx.formula || '—' }} · 已选 {{ herbPick.length }}/{{ (quotedRx.items || []).length }} 味
+              </span>
             </div>
-            <div class="q-rx-sum">{{ quotedRx.summary || '—' }}</div>
+            <div class="q-rx-sum">
+              <template v-if="herbPick.length">{{ selectedRxSummary }}</template>
+              <span v-else class="q-rx-empty">未勾选任何药味，本次不会引用方药</span>
+            </div>
             <table v-if="quotedRx.items && quotedRx.items.length" class="q-rx-table">
               <thead>
                 <tr>
+                  <th class="c-pick"></th>
                   <th>药味</th>
                   <th class="w-48">君臣</th>
                   <th class="w-56">剂量</th>
@@ -618,7 +694,14 @@ onMounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="it in quotedRx.items" :key="it.herb">
+                <tr
+                  v-for="it in quotedRx.items"
+                  :key="it.herb"
+                  :class="{ picked: herbPick.includes(it.herb) }"
+                >
+                  <td class="c-pick">
+                    <input v-model="herbPick" type="checkbox" :value="it.herb" :aria-label="'引用 ' + it.herb" />
+                  </td>
                   <td>
                     <b>{{ it.herb }}</b>
                     <span v-if="it.origin && it.origin !== '模板'" class="q-tag">加减</span>
@@ -642,14 +725,14 @@ onMounted(() => {
               <div v-for="(w, i) in quotedRx.warnings" :key="i" class="warn-item" :class="w.level">{{ w.message }}</div>
             </div>
             <div class="q-note">
-              引用后填入病历：饮片处方（{{ (quotedRx.items || []).length }} 味，可在病历中继续改剂量、删药或加药）
+              引用后填入病历：饮片处方（仅引用勾选的 {{ herbPick.length }} 味，可在病历中继续改剂量、删药或加药）
             </div>
             <div v-if="quotedRx.disclaimer" class="q-disclaimer">{{ quotedRx.disclaimer }}</div>
           </div>
         </div>
 
         <div class="q-foot">
-          <span class="q-foot-tip">勾选需要引用的内容，将填入病历对应字段（可覆盖）</span>
+          <span class="q-foot-tip">可逐项勾选症状与药味；点「引用所选」只填入勾选内容（覆盖病历对应字段）</span>
           <button class="q-btn" @click="quoteVisible = false">取消</button>
           <button class="q-btn primary" :disabled="!pickedCount" @click="applyQuote(false)">引用所选（{{ pickedCount }}/3）</button>
           <button class="q-btn all" @click="applyQuote(true)">全部引用</button>
@@ -1251,6 +1334,40 @@ onMounted(() => {
   border-color: #cfe8d7;
   color: #35794a;
 }
+/* 逐项勾选（症状 / 药味） */
+.q-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.7;
+  padding: 0 6px 0 4px;
+  border-radius: 3px;
+  background: #f4f7fb;
+  border: 1px solid #e2e8f0;
+  color: #7a8794;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.q-pick:hover {
+  border-color: #b9cde6;
+}
+.q-pick input,
+.q-rx-table .c-pick input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #1f6fd0;
+  cursor: pointer;
+}
+.q-pick.on {
+  background: #e3eefc;
+  border-color: #9cc1ec;
+  color: #1c5fae;
+  font-weight: 600;
+}
 .q-top {
   border: 1px solid #e4e9f0;
   border-radius: 5px;
@@ -1371,6 +1488,27 @@ onMounted(() => {
 }
 .q-rx-table .w-56 {
   width: 56px;
+}
+.q-rx-table .c-pick {
+  width: 26px;
+  padding-right: 0;
+  text-align: center;
+}
+.q-rx-table tbody tr {
+  cursor: default;
+  transition: background 0.12s;
+}
+.q-rx-table tbody tr:hover td {
+  background: #f6f9fd;
+}
+.q-rx-table tbody tr.picked td {
+  background: #f2f8ff;
+}
+.q-rx-table tbody tr.picked td:first-child {
+  box-shadow: inset 2px 0 0 #5fa2e6;
+}
+.q-rx-empty {
+  color: #a8b2be;
 }
 .q-rx-table .q-eff {
   color: #7a8794;
