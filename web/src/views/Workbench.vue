@@ -47,13 +47,15 @@ const modalStyle = computed(() => {
   }
   if (quoteSize.h) {
     s.height = quoteSize.h + 'px'
-    s.maxHeight = '92vh'
   } else {
-    // 未手动调过高度时默认 80vh，留出向上/向下调整的余量
+    // 未手动调过高度时默认 80vh，留出调整余量
     s.maxHeight = '80vh'
   }
   return s
 })
+
+// 八向缩放手柄（四边 + 四角，像桌面窗口一样）
+const RESIZE_DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
 // 电子病历：进入时全部为空，由医生填写或从手机端结果引用
 const form = reactive({
@@ -297,25 +299,58 @@ function onFabClick() {
 }
 
 let rzDrag = null
-function onResizeDown(e) {
+function onResizeDown(dir, e) {
   if (e.button !== 0) return
   e.preventDefault()
   e.stopPropagation()
-  const modal = e.currentTarget.closest('.q-modal')
-  if (!modal) return
-  rzDrag = { sx: e.clientX, sy: e.clientY, w: modal.offsetWidth, h: modal.offsetHeight }
+  const el = modalEl.value
+  if (!el) return
+  if (quotePos.x == null || quotePos.y == null) ensureQuotePos()
+  const rect = el.getBoundingClientRect()
+  rzDrag = {
+    dir,
+    sx: e.clientX,
+    sy: e.clientY,
+    x: quotePos.x ?? rect.left,
+    y: quotePos.y ?? rect.top,
+    w: rect.width,
+    h: rect.height
+  }
   window.addEventListener('pointermove', onResizeMove)
   window.addEventListener('pointerup', onResizeUp)
 }
 
 function onResizeMove(e) {
   if (!rzDrag) return
-  const maxW = Math.max(480, Math.floor(window.innerWidth * 0.96))
-  const maxH = Math.max(320, Math.floor(window.innerHeight * 0.92))
-  const w = Math.min(Math.max(480, rzDrag.w + (e.clientX - rzDrag.sx)), maxW)
-  const h = Math.min(Math.max(320, rzDrag.h + (e.clientY - rzDrag.sy)), maxH)
+  const { dir, sx, sy, x: rx, y: ry, w: rw, h: rh } = rzDrag
+  const dx = e.clientX - sx
+  const dy = e.clientY - sy
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const minW = Math.min(480, vw)
+  const minH = Math.min(320, vh)
+  let x = rx
+  let y = ry
+  let w = rw
+  let h = rh
+  // 东/西边：只改宽度；西边同时改 x
+  if (dir.includes('e')) {
+    w = Math.min(Math.max(minW, rw + dx), vw - rx)
+  } else if (dir.includes('w')) {
+    w = Math.min(Math.max(minW, rw - dx), rx + rw)
+    x = rx + rw - w
+  }
+  // 南/北边：只改高度；北边同时改 y
+  if (dir.includes('s')) {
+    h = Math.min(Math.max(minH, rh + dy), vh - ry)
+  } else if (dir.includes('n')) {
+    h = Math.min(Math.max(minH, rh - dy), ry + rh)
+    y = ry + rh - h
+  }
   quoteSize.w = Math.round(w)
   quoteSize.h = Math.round(h)
+  quotePos.x = Math.round(x)
+  quotePos.y = Math.round(y)
 }
 
 function onResizeUp() {
@@ -929,12 +964,18 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="q-foot">
-          <span class="q-foot-tip">按住标题栏拖动窗口，拖动右下角调整大小；悬浮窗打开时仍可在左侧病历中继续录入</span>
+          <span class="q-foot-tip">按住标题栏拖动窗口；拖动四边或四角可任意缩放窗口；打开时可继续在病历中录入</span>
           <button class="q-btn" @click="quoteVisible = false">收起</button>
           <button class="q-btn primary" :disabled="!pickedCount" @click="applyQuote(false)">引用所选（{{ pickedCount }}/3）</button>
           <button class="q-btn all" @click="applyQuote(true)">全部引用</button>
         </div>
-        <div class="q-resize" title="拖动调整悬浮窗大小" @pointerdown="onResizeDown"></div>
+        <div
+          v-for="d in RESIZE_DIRS"
+          :key="d"
+          class="q-rz"
+          :class="'rz-' + d"
+          @pointerdown="onResizeDown(d, $event)"
+        ></div>
       </div>
   </div>
 </template>
@@ -1412,8 +1453,8 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 60;
   width: 760px;
-  max-width: 96vw;
-  max-height: 92vh;
+  max-width: 100vw;
+  max-height: 100vh;
   display: flex;
   flex-direction: column;
   background: #fff;
@@ -1423,21 +1464,73 @@ onBeforeUnmount(() => {
   box-shadow: 0 18px 48px rgba(15, 35, 60, 0.28);
   font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
-/* 弹窗右下角缩放手柄 */
-.q-resize {
+/* 八向缩放手柄：四边 + 四角，像桌面窗口一样拖动缩放 */
+.q-rz {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 20px;
-  height: 20px;
-  cursor: nwse-resize;
+  z-index: 6;
   touch-action: none;
-  z-index: 5;
-  background: linear-gradient(135deg, transparent 0 46%, #b9c7d8 46% 53%, transparent 53% 62%, #b9c7d8 62% 69%, transparent 69%);
-  opacity: 0.75;
 }
-.q-resize:hover {
-  opacity: 1;
+.q-rz:hover {
+  background: rgba(31, 111, 208, 0.18);
+}
+.rz-n {
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.rz-s {
+  bottom: 0;
+  left: 14px;
+  right: 14px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.rz-e {
+  right: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.rz-w {
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.rz-ne {
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+}
+.rz-nw {
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+.rz-sw {
+  bottom: 0;
+  left: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+.rz-se {
+  bottom: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 0 46%, #b9c7d8 46% 53%, transparent 53% 62%, #b9c7d8 62% 69%, transparent 69%);
+}
+.rz-se:hover {
   background: linear-gradient(135deg, transparent 0 46%, #1f6fd0 46% 53%, transparent 53% 62%, #1f6fd0 62% 69%, transparent 69%);
 }
 .q-head {
