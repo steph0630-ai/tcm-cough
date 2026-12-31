@@ -164,17 +164,22 @@ const orderPick = ref([]) // 当前已开医嘱 id
 const orderUsage = ref({}) // id → 医生自己填写的用法用量 / 备注（不由字典库自带）
 const openedShow = ref(false) // 点击病历「处置」框时，开医嘱面板显示已开医嘱列表
 // 点击搜索结果后弹出的「填用法」小框：给药途径 / 频次 下拉选择，剂量由医生自己填数字（后缀单位默认 mg）
+// 三种模式：西药/中成药 = 途径+剂量+频次；中药饮片（tcm-rx）= 煎服法+每日几剂+共几剂；检查/检验 = 备注文本
 const orderAsk = ref(null)
-const orderAskUsage = ref('') // 文本模式：检查/检验备注、中药饮片处方用法
+const orderAskUsage = ref('') // 文本模式：检查/检验备注
 const orderAskInput = ref(null)
 const orderAskIsLab = computed(() => orderAsk.value && ['检查', '检验'].includes(orderAsk.value.type))
-const orderAskIsText = computed(() => orderAskIsLab.value || (orderAsk.value && orderAsk.value.id === 'tcm-rx'))
+const orderAskIsHerb = computed(() => !!orderAsk.value && orderAsk.value.id === 'tcm-rx')
+const orderAskIsText = computed(() => orderAskIsLab.value)
 // 给药途径
 const USAGE_ROUTES = ['口服', '静脉滴注', '静脉推注', '肌内注射', '皮下注射', '雾化吸入', '吸入', '舌下含服', '含服', '嚼服', '外用', '滴眼', '滴耳', '滴鼻', '喷雾', '直肠给药', '鼻饲']
 // 剂量单位（默认 mg）
 const USAGE_UNITS = ['mg', 'g', 'ml', 'μg', 'IU', '片', '粒', '袋', '支', '揿', '吸', '喷', '滴', '丸', '包']
 // 频次
 const USAGE_FREQS = ['每日1次', '每日2次', '每日3次', '每日4次', '每4小时1次', '每6小时1次', '每8小时1次', '每12小时1次', '每晚1次', '每晨1次', '隔日1次', '每周1次', '必要时', '即刻', '单次']
+// 中药饮片：煎服法（给药途径）与服用频次
+const USAGE_ROUTES_HERB = ['水煎服', '浓煎服', '代茶饮', '冲服', '外用熏洗', '鼻饲']
+const USAGE_FREQS_HERB = ['每日一剂', '每日一剂分2次服', '每日一剂分3次服', '每日2剂', '隔日一剂']
 const orderAskForm = reactive({ route: '口服', dose: '', unit: 'mg', freq: '', note: '' })
 const orderParts = ref({}) // id → { route, dose, unit, freq, note }，结构化用法（随 orders.usage 落库）
 
@@ -189,6 +194,50 @@ function composeUsage(p) {
   const note = (p.note || '').trim()
   if (note) txt += (txt ? '，' : '') + note
   return txt
+}
+
+// 中药饮片用法：如「水煎服，每日一剂，共7剂」；dose 字段表示剂数
+function composeHerbUsage(p) {
+  const bits = []
+  if (p.route) bits.push(p.route)
+  if (p.freq) bits.push(p.freq)
+  let txt = bits.join('，')
+  const doses = (p.dose || '').trim()
+  if (doses) txt += `${txt ? '，' : ''}共${doses}剂`
+  const note = (p.note || '').trim().replace(/^[，,、\s]+/, '')
+  if (note) txt += (txt ? '，' : '') + note
+  return txt
+}
+
+// 中药饮片：从已有用法文本还原结构化字段（兼容旧病历「水煎服，每日一剂，共7剂（9味）」）
+function parseHerbUsage(text) {
+  const out = { route: '', dose: '', unit: '剂', freq: '', note: '' }
+  let rest = (text || '').trim()
+  if (!rest) return out
+  // 旧版自动附加的药味数提示「（10味）」不属于医生备注，先剔除
+  rest = rest.replace(/[（(]\s*\d+\s*味\s*[）)]\s*$/g, '').trim()
+  rest = rest.replace(/[，,、\s]+$/, '').trim()
+  for (const r of [...USAGE_ROUTES_HERB].sort((a, b) => b.length - a.length)) {
+    if (rest.startsWith(r)) {
+      out.route = r
+      rest = rest.slice(r.length).replace(/^[，,、\s]+/, '').trim()
+      break
+    }
+  }
+  for (const f of [...USAGE_FREQS_HERB].sort((a, b) => b.length - a.length)) {
+    if (rest.includes(f)) {
+      out.freq = f
+      rest = rest.replace(f, '').replace(/^[，,、\s]+/, '').trim()
+      break
+    }
+  }
+  const dm = rest.match(/共\s*(\d+)\s*剂/)
+  if (dm) {
+    out.dose = dm[1]
+    rest = rest.replace(dm[0], '').replace(/^[，,、\s]+/, '').trim()
+  }
+  out.note = rest.replace(/^[，,、\s]+/, '').trim()
+  return out
 }
 
 // 从已有用法文本里还原结构化字段（兼容历史病历只存了 detail 字符串的情况）
@@ -311,7 +360,9 @@ function rebuildDisposal() {
 // 预览：将写入病历「处置」的用法文本
 const orderAskPreview = computed(() => {
   if (!orderAsk.value) return ''
-  return orderAskIsText.value ? orderAskUsage.value.trim() : composeUsage(orderAskForm)
+  if (orderAskIsText.value) return orderAskUsage.value.trim()
+  if (orderAskIsHerb.value) return composeHerbUsage(orderAskForm)
+  return composeUsage(orderAskForm)
 })
 
 // 点击搜索结果：先弹框让医生选用法（途径/剂量/频次），确认后才开立并写入病历「处置」
@@ -320,10 +371,23 @@ function askOrder(o) {
   orderAsk.value = o
   const cur = o.id === 'tcm-rx' ? orderUsage.value[o.id] || o.detail || '' : orderUsage.value[o.id] || ''
   orderAskUsage.value = cur
-  Object.assign(orderAskForm, { route: '口服', dose: '', unit: 'mg', freq: '', note: '' })
-  if (!orderAskIsText.value) {
-    // 再次点击已开项目：回填之前选的用法，便于修改；首次开立时剂量/频次留空，不自带
+  if (orderAskIsHerb.value) {
+    // 中药饮片处方：煎服法 + 频次 + 剂数（默认水煎服/每日一剂，剂数留空由医生填）
+    Object.assign(orderAskForm, { route: '水煎服', dose: '', unit: '剂', freq: '每日一剂', note: '' })
     if (cur) {
+      const p = orderParts.value[o.id] || parseHerbUsage(cur)
+      Object.assign(orderAskForm, {
+        route: p.route || '水煎服',
+        dose: p.dose || '',
+        unit: '剂',
+        freq: p.freq || '每日一剂',
+        note: p.note || ''
+      })
+    }
+  } else {
+    Object.assign(orderAskForm, { route: '口服', dose: '', unit: 'mg', freq: '', note: '' })
+    if (cur && !orderAskIsText.value) {
+      // 再次点击已开项目：回填之前选的用法，便于修改；首次开立时剂量/频次留空，不自带
       const p = orderParts.value[o.id] || parseUsage(cur)
       Object.assign(orderAskForm, {
         route: p.route || '口服',
@@ -352,8 +416,25 @@ function confirmAsk() {
   if (!o) return
   let usage = ''
   if (orderAskIsText.value) {
-    // 检查/检验：备注选填；中药饮片处方：用法文本
+    // 检查/检验：备注选填
     usage = orderAskUsage.value.trim()
+  } else if (orderAskIsHerb.value) {
+    // 中药饮片处方：煎服法 + 频次必选，剂数选填（整数）
+    const doses = orderAskForm.dose.trim()
+    if (doses && !/^\d+$/.test(doses)) {
+      ElMessage.warning('剂数请填写整数，如 7')
+      return
+    }
+    if (!orderAskForm.route) {
+      ElMessage.warning('请选择煎服法')
+      return
+    }
+    if (!orderAskForm.freq) {
+      ElMessage.warning('请选择服用频次')
+      return
+    }
+    orderParts.value = { ...orderParts.value, [o.id]: { ...orderAskForm } }
+    usage = composeHerbUsage(orderAskForm)
   } else {
     const dose = orderAskForm.dose.trim()
     if (!dose) {
@@ -1674,8 +1755,48 @@ onBeforeUnmount(() => {
         <b class="ord-dlg-title">{{ orderAsk.name }}</b>
       </div>
 
+      <!-- 中药饮片处方：煎服法、频次下拉选择，剂数自己填 -->
+      <template v-if="orderAskIsHerb">
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">煎服法<i>*</i></span>
+          <select v-model="orderAskForm.route" class="ord-dlg-sel" aria-label="煎服法">
+            <option v-for="r in USAGE_ROUTES_HERB" :key="r" :value="r">{{ r }}</option>
+          </select>
+        </div>
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">剂数</span>
+          <input
+            ref="orderAskInput"
+            v-model="orderAskForm.dose"
+            class="ord-dlg-dose"
+            inputmode="numeric"
+            placeholder="选填，如 7"
+            @keydown.enter="confirmAsk"
+            @keydown.esc="cancelAsk"
+          />
+          <span class="ord-dlg-unit">剂</span>
+        </div>
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">频次<i>*</i></span>
+          <select v-model="orderAskForm.freq" class="ord-dlg-sel" aria-label="服用频次">
+            <option value="" disabled>请选择频次</option>
+            <option v-for="f in USAGE_FREQS_HERB" :key="f" :value="f">{{ f }}</option>
+          </select>
+        </div>
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">备注</span>
+          <input
+            v-model="orderAskForm.note"
+            class="ord-dlg-dose"
+            placeholder="选填，如：饭后温服 / 忌辛辣"
+            @keydown.enter="confirmAsk"
+            @keydown.esc="cancelAsk"
+          />
+        </div>
+      </template>
+
       <!-- 西药 / 中成药：给药途径、频次下拉选择，剂量自己填（后跟单位，默认 mg） -->
-      <template v-if="!orderAskIsText">
+      <template v-else-if="!orderAskIsText">
         <div class="ord-dlg-row">
           <span class="ord-dlg-key">给药途径<i>*</i></span>
           <select v-model="orderAskForm.route" class="ord-dlg-sel" aria-label="给药途径">
@@ -1716,14 +1837,14 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- 检查 / 检验（备注选填）、中药饮片处方（用法文本） -->
+      <!-- 检查 / 检验：备注选填 -->
       <template v-else>
         <div class="ord-dlg-l">{{ orderAskIsLab ? '备注 / 部位 / 注意事项（选填）' : '用法' }}</div>
         <input
           ref="orderAskInput"
           v-model="orderAskUsage"
           class="ord-dlg-inp"
-          :placeholder="orderAskIsLab ? '如：左肺下叶 / 需空腹，选填' : '水煎服，每日一剂，共7剂'"
+          :placeholder="orderAskIsLab ? '如：左肺下叶 / 需空腹，选填' : ''"
           @keydown.enter="confirmAsk"
           @keydown.esc="cancelAsk"
         />
@@ -2576,6 +2697,13 @@ onBeforeUnmount(() => {
 .ord-dlg-sel.unit {
   flex: none;
   width: 76px;
+}
+.ord-dlg-unit {
+  flex: none;
+  width: 30px;
+  font-size: 13px;
+  color: #5a6b7d;
+  text-align: center;
 }
 .ord-dlg-dose {
   box-sizing: border-box;
