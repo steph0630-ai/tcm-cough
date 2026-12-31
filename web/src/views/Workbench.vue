@@ -584,6 +584,7 @@ function onWinResize() {
     quotePos.x = p.x
     quotePos.y = p.y
   }
+  sideW.value = clampSideW(sideW.value)
 }
 
 function selectTop(idx) {
@@ -817,6 +818,41 @@ function flushOnUnload() {
   }
 }
 
+// ---------------- 左右分栏拖动（调节病历页 / 右侧栏宽度） ----------------
+const sideW = ref(390)
+const splitDragging = ref(false)
+let splitDrag = null
+
+function clampSideW(w) {
+  const total = window.innerWidth
+  const max = Math.max(300, Math.min(760, total - 520)) // 给左侧病历至少留 520px
+  return Math.round(Math.min(Math.max(280, w), max))
+}
+
+function onSplitDown(e) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  splitDrag = { sx: e.clientX, sw: sideW.value }
+  splitDragging.value = true
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', onSplitMove)
+  window.addEventListener('pointerup', onSplitUp)
+}
+function onSplitMove(e) {
+  if (!splitDrag) return
+  // 往左拖 → 右侧栏变宽；往右拖 → 左侧病历变宽
+  sideW.value = clampSideW(splitDrag.sw - (e.clientX - splitDrag.sx))
+}
+function onSplitUp() {
+  splitDrag = null
+  splitDragging.value = false
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('pointermove', onSplitMove)
+  window.removeEventListener('pointerup', onSplitUp)
+}
+
 function doPrint() {
   window.print()
 }
@@ -848,6 +884,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onQuoteDragUp)
   window.removeEventListener('pagehide', flushOnUnload)
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('pointermove', onSplitMove)
+  window.removeEventListener('pointerup', onSplitUp)
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
   // 退出自动保存：切换菜单 / 退出登录等导致工作台卸载时，静默保存未保存的修改
   if (detail.value && isDirty() && !saving.value && !submitting.value) {
     api.saveEmr(emrPayload()).catch(() => {})
@@ -884,7 +924,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="detail" class="wb-body">
+    <div v-if="detail" class="wb-body" :style="{ '--side-w': sideW + 'px' }">
       <!-- 门诊电子病历文书（单栏） -->
       <section class="doc-pane">
         <div class="doc-tabs">
@@ -1165,6 +1205,16 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+
+      <!-- 左右分栏拖动条：按住左右拖动调整病历页与右侧栏宽度 -->
+      <div
+        class="wb-split no-print"
+        :class="{ dragging: splitDragging }"
+        title="按住左右拖动，调整病历页与右侧诊断/医嘱栏的宽度"
+        @pointerdown="onSplitDown"
+      >
+        <span class="wb-split-grip"></span>
+      </div>
 
       <!-- 右侧：上=诊断，下=开医嘱（仿 HIS 医生站，同步写入左侧病历的「诊断」「处置」字段） -->
       <aside class="side-pane no-print">
@@ -1530,7 +1580,55 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 8px;
+  gap: 0;
+}
+/* 左右分栏拖动条 */
+.wb-split {
+  flex: none;
+  width: 10px;
+  margin: 0 2px;
+  cursor: col-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 5;
+}
+.wb-split::before {
+  content: '';
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.15s;
+}
+.wb-split:hover::before,
+.wb-split.dragging::before {
+  background: #9cc0ea;
+}
+.wb-split-grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: repeating-linear-gradient(
+    to bottom,
+    #c3cfdd 0 3px,
+    transparent 3px 7px
+  );
+  transition: background 0.15s;
+}
+.wb-split:hover .wb-split-grip,
+.wb-split.dragging .wb-split-grip {
+  background: repeating-linear-gradient(
+    to bottom,
+    #1f6fd0 0 3px,
+    transparent 3px 7px
+  );
 }
 .doc-pane {
   flex: 1;
@@ -2112,8 +2210,9 @@ onBeforeUnmount(() => {
 }
 /* 页面右侧栏：上=诊断，下=开医嘱（仿 HIS 医生站） */
 .side-pane {
-  flex: 0 0 390px;
-  min-width: 330px;
+  flex: 0 0 var(--side-w, 390px);
+  width: var(--side-w, 390px);
+  min-width: 260px;
   display: flex;
   flex-direction: column;
   gap: 8px;
