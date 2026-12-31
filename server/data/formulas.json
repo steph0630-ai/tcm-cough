@@ -1,0 +1,154 @@
+{
+  "note": "方药模板：证型 -> 代表方 -> 组成（药味/剂量/君臣佐使）-> 随证加减。剂量为成人一日饮片量，逐药出处见 herbs.json。direction 为治法寒热方向，用于药证一致性校验。加减规则 when 中的症状名必须是 kg.json 中的标准症状名，全部命中才触发。",
+  "formulas": {
+    "wind_cold_lung": {
+      "name": "三拗汤合止嗽散",
+      "sources": ["《太平惠民和剂局方》三拗汤", "《医学心悟》止嗽散"],
+      "direction": "温",
+      "cautions": ["风热证忌用", "表虚自汗者慎用", "高血压、心悸者慎用麻黄"],
+      "composition": [
+        {"herb": "麻黄", "dose": 9, "role": "君"},
+        {"herb": "杏仁", "dose": 9, "role": "臣"},
+        {"herb": "荆芥", "dose": 9, "role": "臣"},
+        {"herb": "紫菀", "dose": 9, "role": "佐"},
+        {"herb": "百部", "dose": 9, "role": "佐"},
+        {"herb": "白前", "dose": 9, "role": "佐"},
+        {"herb": "陈皮", "dose": 6, "role": "佐"},
+        {"herb": "桔梗", "dose": 6, "role": "使"},
+        {"herb": "甘草", "dose": 6, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["痰多", "胸闷"], "add": {"herb": "瓜蒌", "dose": 12}, "note": "痰多胸闷加瓜蒌宽胸化痰"},
+        {"when": ["头痛"], "add": {"herb": "川芎", "dose": 9}, "note": "头痛加川芎祛风止痛"},
+        {"when": ["鼻塞", "流清涕"], "add": {"herb": "辛夷", "dose": 6}, "note": "鼻塞流清涕加辛夷通鼻窍（包煎）"}
+      ]
+    },
+    "wind_heat_lung": {
+      "name": "桑菊饮",
+      "sources": ["《温病条辨》桑菊饮"],
+      "direction": "寒",
+      "cautions": ["风寒证忌用", "脾胃虚寒者慎用"],
+      "composition": [
+        {"herb": "桑叶", "dose": 9, "role": "君"},
+        {"herb": "菊花", "dose": 9, "role": "臣"},
+        {"herb": "杏仁", "dose": 9, "role": "臣"},
+        {"herb": "连翘", "dose": 9, "role": "佐"},
+        {"herb": "薄荷", "dose": 6, "role": "佐"},
+        {"herb": "桔梗", "dose": 6, "role": "使"},
+        {"herb": "甘草", "dose": 3, "role": "使"},
+        {"herb": "芦根", "dose": 15, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["喉燥咽痛"], "add": {"herb": "射干", "dose": 9}, "note": "咽痛加射干利咽"},
+        {"when": ["痰黄稠", "咯痰不爽"], "add": {"herb": "瓜蒌仁", "dose": 12}, "note": "痰黄稠难咯加瓜蒌仁清热化痰"},
+        {"when": ["口渴"], "add": {"herb": "天花粉", "dose": 12}, "note": "口渴加天花粉生津止渴"}
+      ]
+    },
+    "wind_dry_lung": {
+      "name": "桑杏汤",
+      "sources": ["《温病条辨》桑杏汤"],
+      "direction": "寒",
+      "cautions": ["本方轻宣凉润，不宜久煎", "风寒证忌用"],
+      "composition": [
+        {"herb": "桑叶", "dose": 9, "role": "君"},
+        {"herb": "杏仁", "dose": 9, "role": "臣"},
+        {"herb": "沙参", "dose": 12, "role": "臣"},
+        {"herb": "象贝", "dose": 9, "role": "佐"},
+        {"herb": "香豉", "dose": 6, "role": "佐"},
+        {"herb": "栀皮", "dose": 6, "role": "佐"},
+        {"herb": "梨皮", "dose": 9, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["痰中带血丝"], "add": {"herb": "白茅根", "dose": 15}, "note": "痰中带血丝加白茅根凉血止血"},
+        {"when": ["口干", "唇鼻干燥"], "add": {"herb": "麦冬", "dose": 9}, "note": "燥象明显加麦冬养阴润燥"},
+        {"when": ["喉痒"], "add": {"herb": "蝉蜕", "dose": 6}, "note": "喉痒加蝉蜕疏风止痒"}
+      ]
+    },
+    "phlegm_damp_lung": {
+      "name": "二陈平胃散合三子养亲汤",
+      "sources": ["《太平惠民和剂局方》二陈汤", "《太平惠民和剂局方》平胃散", "《韩氏医通》三子养亲汤"],
+      "direction": "温",
+      "cautions": ["燥湿之品较多，阴虚津伤者慎用", "热证忌用"],
+      "composition": [
+        {"herb": "半夏", "dose": 9, "role": "君"},
+        {"herb": "陈皮", "dose": 9, "role": "臣"},
+        {"herb": "茯苓", "dose": 12, "role": "臣"},
+        {"herb": "苍术", "dose": 9, "role": "佐"},
+        {"herb": "厚朴", "dose": 9, "role": "佐"},
+        {"herb": "白芥子", "dose": 6, "role": "佐"},
+        {"herb": "苏子", "dose": 9, "role": "佐"},
+        {"herb": "莱菔子", "dose": 9, "role": "佐"},
+        {"herb": "甘草", "dose": 3, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["呕恶"], "add": {"herb": "竹茹", "dose": 9}, "note": "呕恶加竹茹化痰止呕"},
+        {"when": ["体倦", "食少"], "add": {"herb": "白术", "dose": 9}, "note": "脾虚体倦食少加白术健脾"},
+        {"when": ["痰黏腻"], "add": {"herb": "瓜蒌仁", "dose": 12}, "note": "痰黏腻难咯加瓜蒌仁滑痰"}
+      ]
+    },
+    "phlegm_heat_lung": {
+      "name": "清金化痰汤",
+      "sources": ["《医学统旨》清金化痰汤"],
+      "direction": "寒",
+      "cautions": ["寒痰、湿痰证忌用", "脾胃虚寒者慎用"],
+      "composition": [
+        {"herb": "黄芩", "dose": 9, "role": "君"},
+        {"herb": "栀子", "dose": 9, "role": "臣"},
+        {"herb": "桑白皮", "dose": 9, "role": "臣"},
+        {"herb": "贝母", "dose": 9, "role": "佐"},
+        {"herb": "知母", "dose": 9, "role": "佐"},
+        {"herb": "瓜蒌仁", "dose": 9, "role": "佐"},
+        {"herb": "麦冬", "dose": 9, "role": "佐"},
+        {"herb": "橘红", "dose": 6, "role": "佐"},
+        {"herb": "茯苓", "dose": 9, "role": "佐"},
+        {"herb": "桔梗", "dose": 6, "role": "使"},
+        {"herb": "甘草", "dose": 3, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["面赤", "身热"], "add": {"herb": "石膏", "dose": 15}, "note": "气分热盛加石膏清热（先煎）"},
+        {"when": ["胸胁胀满"], "add": {"herb": "郁金", "dose": 9}, "note": "胸胁胀满加郁金行气解郁"},
+        {"when": ["口干欲饮水"], "add": {"herb": "芦根", "dose": 15}, "note": "口干欲饮加芦根清热生津"}
+      ]
+    },
+    "liver_fire_lung": {
+      "name": "黛蛤散合黄芩泻白散",
+      "sources": ["《外科正宗》黛蛤散", "《症因脉治》黄芩泻白散"],
+      "direction": "寒",
+      "cautions": ["苦寒之品，脾胃虚寒者慎用", "青黛不入煎，冲服"],
+      "composition": [
+        {"herb": "青黛", "dose": 3, "role": "君"},
+        {"herb": "海蛤壳", "dose": 15, "role": "君"},
+        {"herb": "黄芩", "dose": 9, "role": "臣"},
+        {"herb": "桑白皮", "dose": 9, "role": "臣"},
+        {"herb": "地骨皮", "dose": 9, "role": "佐"},
+        {"herb": "甘草", "dose": 3, "role": "使"},
+        {"herb": "粳米", "dose": 15, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["胸胁胀痛", "症状随情绪波动"], "add": {"herb": "郁金", "dose": 9}, "note": "肝郁明显加郁金疏肝解郁"},
+        {"when": ["咽干口苦"], "add": {"herb": "栀子", "dose": 9}, "note": "口苦加栀子清泻肝火"},
+        {"when": ["痰滞咽喉难出"], "add": {"herb": "瓜蒌仁", "dose": 12}, "note": "痰滞难出加瓜蒌仁化痰利咽"}
+      ]
+    },
+    "lung_yin_deficiency": {
+      "name": "沙参麦冬汤",
+      "sources": ["《温病条辨》沙参麦冬汤"],
+      "direction": "寒",
+      "cautions": ["甘寒滋腻，痰湿内盛者慎用", "外感未清者不宜"],
+      "composition": [
+        {"herb": "沙参", "dose": 12, "role": "君"},
+        {"herb": "麦冬", "dose": 9, "role": "臣"},
+        {"herb": "玉竹", "dose": 9, "role": "臣"},
+        {"herb": "天花粉", "dose": 9, "role": "佐"},
+        {"herb": "桑叶", "dose": 6, "role": "佐"},
+        {"herb": "生扁豆", "dose": 9, "role": "佐"},
+        {"herb": "甘草", "dose": 3, "role": "使"}
+      ],
+      "modifications": [
+        {"when": ["午后潮热", "颧红"], "add": {"herb": "地骨皮", "dose": 12}, "note": "潮热颧红加地骨皮清虚热"},
+        {"when": ["盗汗"], "add": {"herb": "五味子", "dose": 6}, "note": "盗汗加五味子敛阴止汗"},
+        {"when": ["痰中带血丝"], "add": {"herb": "白茅根", "dose": 15}, "note": "痰中带血丝加白茅根凉血止血"}
+      ]
+    }
+  }
+}

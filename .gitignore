@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# 本地数据与运行产物
+server/*.db
+server/*.db-wal
+server/*.db-shm
+server/storage/
+server/logs/
+server/.env
+
+# Node / 构建产物
+web/node_modules/
+web/dist/
+web/.vite/
+npm-debug.log*
+
+# 安卓
+app/.gradle/
+app/build/
+app/app/build/
+app/local.properties
+app/.idea/
+*.iml
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
