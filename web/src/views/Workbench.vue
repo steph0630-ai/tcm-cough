@@ -163,14 +163,62 @@ const orderKw = ref('')
 const orderPick = ref([]) // 当前已开医嘱 id
 const orderUsage = ref({}) // id → 医生自己填写的用法用量 / 备注（不由字典库自带）
 const openedShow = ref(false) // 点击病历「处置」框时，开医嘱面板显示已开医嘱列表
-// 点击搜索结果后弹出的「填用法」小框
+// 点击搜索结果后弹出的「填用法」小框：给药途径 / 频次 下拉选择，剂量由医生自己填数字（后缀单位默认 mg）
 const orderAsk = ref(null)
-const orderAskUsage = ref('')
+const orderAskUsage = ref('') // 文本模式：检查/检验备注、中药饮片处方用法
 const orderAskInput = ref(null)
 const orderAskIsLab = computed(() => orderAsk.value && ['检查', '检验'].includes(orderAsk.value.type))
-const orderAskPlaceholder = computed(() =>
-  orderAskIsLab.value ? '备注 / 部位 / 注意事项（选填）' : '如：口服 30mg 每日3次'
-)
+const orderAskIsText = computed(() => orderAskIsLab.value || (orderAsk.value && orderAsk.value.id === 'tcm-rx'))
+// 给药途径
+const USAGE_ROUTES = ['口服', '静脉滴注', '静脉推注', '肌内注射', '皮下注射', '雾化吸入', '吸入', '舌下含服', '含服', '嚼服', '外用', '滴眼', '滴耳', '滴鼻', '喷雾', '直肠给药', '鼻饲']
+// 剂量单位（默认 mg）
+const USAGE_UNITS = ['mg', 'g', 'ml', 'μg', 'IU', '片', '粒', '袋', '支', '揿', '吸', '喷', '滴', '丸', '包']
+// 频次
+const USAGE_FREQS = ['每日1次', '每日2次', '每日3次', '每日4次', '每4小时1次', '每6小时1次', '每8小时1次', '每12小时1次', '每晚1次', '每晨1次', '隔日1次', '每周1次', '必要时', '即刻', '单次']
+const orderAskForm = reactive({ route: '口服', dose: '', unit: 'mg', freq: '', note: '' })
+const orderParts = ref({}) // id → { route, dose, unit, freq, note }，结构化用法（随 orders.usage 落库）
+
+// 结构化的用法组成字符串：如「口服 30mg 每日3次，共3天」
+function composeUsage(p) {
+  const bits = []
+  if (p.route) bits.push(p.route)
+  const dose = (p.dose || '').trim()
+  if (dose) bits.push(`${dose}${p.unit || 'mg'}`)
+  if (p.freq) bits.push(p.freq)
+  let txt = bits.join(' ')
+  const note = (p.note || '').trim()
+  if (note) txt += (txt ? '，' : '') + note
+  return txt
+}
+
+// 从已有用法文本里还原结构化字段（兼容历史病历只存了 detail 字符串的情况）
+function parseUsage(text) {
+  const out = { route: '', dose: '', unit: 'mg', freq: '', note: '' }
+  let rest = (text || '').trim()
+  if (!rest) return out
+  for (const r of [...USAGE_ROUTES].sort((a, b) => b.length - a.length)) {
+    if (rest.startsWith(r)) {
+      out.route = r
+      rest = rest.slice(r.length).trim()
+      break
+    }
+  }
+  const m = rest.match(/^(\d+(?:\.\d+)?(?:\s*[-~～]\s*\d+(?:\.\d+)?)?)\s*([a-zA-Zμ]+|片|粒|袋|支|揿|吸|喷|滴|丸|包)?/)
+  if (m) {
+    out.dose = m[1].replace(/\s+/g, '')
+    if (m[2] && USAGE_UNITS.includes(m[2])) out.unit = m[2]
+    rest = rest.slice(m[0].length).trim()
+  }
+  for (const f of [...USAGE_FREQS].sort((a, b) => b.length - a.length)) {
+    if (rest.includes(f)) {
+      out.freq = f
+      rest = rest.replace(f, '').replace(/^[，,、\s]+/, '').trim()
+      break
+    }
+  }
+  out.note = rest.replace(/^[，,、\s]+/, '').trim()
+  return out
+}
 
 async function loadOrders() {
   try {
@@ -260,12 +308,32 @@ function rebuildDisposal() {
   form.disposal = blocks.join('\n')
 }
 
-// 点击搜索结果：先弹框让医生自己填用法用量，确认后才开立并写入病历「处置」
+// 预览：将写入病历「处置」的用法文本
+const orderAskPreview = computed(() => {
+  if (!orderAsk.value) return ''
+  return orderAskIsText.value ? orderAskUsage.value.trim() : composeUsage(orderAskForm)
+})
+
+// 点击搜索结果：先弹框让医生选用法（途径/剂量/频次），确认后才开立并写入病历「处置」
 function askOrder(o) {
   if (!o) return
   orderAsk.value = o
-  // 再次点击已开项目时回填医生之前填写的用法，便于修改；首次开立（库项目）时留空，不自带
-  orderAskUsage.value = o.id === 'tcm-rx' ? orderUsage.value[o.id] || o.detail || '' : orderUsage.value[o.id] || ''
+  const cur = o.id === 'tcm-rx' ? orderUsage.value[o.id] || o.detail || '' : orderUsage.value[o.id] || ''
+  orderAskUsage.value = cur
+  Object.assign(orderAskForm, { route: '口服', dose: '', unit: 'mg', freq: '', note: '' })
+  if (!orderAskIsText.value) {
+    // 再次点击已开项目：回填之前选的用法，便于修改；首次开立时剂量/频次留空，不自带
+    if (cur) {
+      const p = orderParts.value[o.id] || parseUsage(cur)
+      Object.assign(orderAskForm, {
+        route: p.route || '口服',
+        dose: p.dose || '',
+        unit: p.unit || 'mg',
+        freq: p.freq || '',
+        note: p.note || ''
+      })
+    }
+  }
   nextTick(() => {
     if (orderAskInput.value) {
       orderAskInput.value.focus()
@@ -282,10 +350,30 @@ function cancelAsk() {
 function confirmAsk() {
   const o = orderAsk.value
   if (!o) return
-  const usage = orderAskUsage.value.trim()
-  if (!orderAskIsLab.value && !usage) {
-    ElMessage.warning('请填写用法用量，如：口服 30mg 每日3次')
-    return
+  let usage = ''
+  if (orderAskIsText.value) {
+    // 检查/检验：备注选填；中药饮片处方：用法文本
+    usage = orderAskUsage.value.trim()
+  } else {
+    const dose = orderAskForm.dose.trim()
+    if (!dose) {
+      ElMessage.warning('请填写剂量（数字，如 30 或 0.5~1）')
+      return
+    }
+    if (!/^\d+(\.\d+)?(\s*[-~～]\s*\d+(\.\d+)?)?$/.test(dose)) {
+      ElMessage.warning('剂量请填写数字，如 30 或 0.5~1')
+      return
+    }
+    if (!orderAskForm.route) {
+      ElMessage.warning('请选择给药途径')
+      return
+    }
+    if (!orderAskForm.freq) {
+      ElMessage.warning('请选择频次')
+      return
+    }
+    orderParts.value = { ...orderParts.value, [o.id]: { ...orderAskForm } }
+    usage = composeUsage(orderAskForm)
   }
   orderUsage.value = { ...orderUsage.value, [o.id]: usage }
   if (!orderPick.value.includes(o.id)) orderPick.value = [...orderPick.value, o.id]
@@ -396,11 +484,15 @@ function applyEmr(rec) {
   orderPick.value = []
   extraOrders.value = []
   orderUsage.value = {}
+  orderParts.value = {}
   const ords = rx.orders || []
   for (const o of ords) {
     if (!o || !o.id) continue
     orderPick.value.push(o.id)
-    if (o.id !== 'tcm-rx') orderUsage.value[o.id] = o.detail || ''
+    if (o.id !== 'tcm-rx') {
+      orderUsage.value[o.id] = o.detail || ''
+      if (o.usage && typeof o.usage === 'object') orderParts.value[o.id] = { ...o.usage }
+    }
     if (o.id !== 'tcm-rx' && !orderList.value.some((x) => x.id === o.id)) {
       extraOrders.value.push({
         id: o.id,
@@ -453,7 +545,8 @@ function emrPayload() {
         id: o.id,
         type: o.type,
         name: o.name,
-        detail: o.detail || ''
+        detail: o.detail || '',
+        ...(orderParts.value[o.id] ? { usage: orderParts.value[o.id] } : {})
       }))
     }
   }
@@ -1571,26 +1664,71 @@ onBeforeUnmount(() => {
       </div>
   </div>
 
-  <!-- 开医嘱「填用法」小框：点击搜索结果后弹出，由医生自己填写用法用量 -->
+  <!-- 开医嘱「填用法」小框：点击搜索结果后弹出，给药途径/频次下拉选择，剂量自己填数字 -->
   <div v-if="orderAsk" class="ord-dlg-mask no-print" @mousedown.self="cancelAsk">
     <div class="ord-dlg" role="dialog" aria-modal="true">
       <div class="ord-dlg-h" :class="'o-' + ORDER_CLASS[orderAsk.type]">
         <span class="q-otype">{{ orderAsk.type }}</span>
         <b class="ord-dlg-title">{{ orderAsk.name }}</b>
       </div>
-      <div class="ord-dlg-l">
-        {{ orderAskIsLab ? '备注 / 部位 / 注意事项（选填）' : '用法用量' }}<i v-if="!orderAskIsLab">*</i>
-      </div>
-      <input
-        ref="orderAskInput"
-        v-model="orderAskUsage"
-        class="ord-dlg-inp"
-        :placeholder="orderAskPlaceholder"
-        @keydown.enter="confirmAsk"
-        @keydown.esc="cancelAsk"
-      />
+
+      <!-- 西药 / 中成药：给药途径、频次下拉选择，剂量自己填（后跟单位，默认 mg） -->
+      <template v-if="!orderAskIsText">
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">给药途径<i>*</i></span>
+          <select v-model="orderAskForm.route" class="ord-dlg-sel" aria-label="给药途径">
+            <option v-for="r in USAGE_ROUTES" :key="r" :value="r">{{ r }}</option>
+          </select>
+        </div>
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">剂量<i>*</i></span>
+          <input
+            ref="orderAskInput"
+            v-model="orderAskForm.dose"
+            class="ord-dlg-dose"
+            inputmode="decimal"
+            placeholder="填写数字，如 30"
+            @keydown.enter="confirmAsk"
+            @keydown.esc="cancelAsk"
+          />
+          <select v-model="orderAskForm.unit" class="ord-dlg-sel unit" aria-label="剂量单位">
+            <option v-for="u in USAGE_UNITS" :key="u" :value="u">{{ u }}</option>
+          </select>
+        </div>
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">频次<i>*</i></span>
+          <select v-model="orderAskForm.freq" class="ord-dlg-sel" aria-label="频次">
+            <option value="" disabled>请选择频次</option>
+            <option v-for="f in USAGE_FREQS" :key="f" :value="f">{{ f }}</option>
+          </select>
+        </div>
+        <div class="ord-dlg-row">
+          <span class="ord-dlg-key">疗程/备注</span>
+          <input
+            v-model="orderAskForm.note"
+            class="ord-dlg-dose"
+            placeholder="选填，如：共3天 / 饭后服"
+            @keydown.enter="confirmAsk"
+            @keydown.esc="cancelAsk"
+          />
+        </div>
+      </template>
+
+      <!-- 检查 / 检验（备注选填）、中药饮片处方（用法文本） -->
+      <template v-else>
+        <div class="ord-dlg-l">{{ orderAskIsLab ? '备注 / 部位 / 注意事项（选填）' : '用法' }}</div>
+        <input
+          ref="orderAskInput"
+          v-model="orderAskUsage"
+          class="ord-dlg-inp"
+          :placeholder="orderAskIsLab ? '如：左肺下叶 / 需空腹，选填' : '水煎服，每日一剂，共7剂'"
+          @keydown.enter="confirmAsk"
+          @keydown.esc="cancelAsk"
+        />
+      </template>
+
       <div class="ord-dlg-note">
-        将写入病历「处置」：<span>{{ orderAsk.name }}<template v-if="orderAskUsage.trim()">　{{ orderAskUsage.trim() }}</template></span>
+        将写入病历「处置」：<span>{{ orderAsk.name }}<template v-if="orderAskPreview">　{{ orderAskPreview }}</template></span>
       </div>
       <div class="ord-dlg-f">
         <button class="q-btn" @click="cancelAsk">取消</button>
@@ -2393,12 +2531,67 @@ onBeforeUnmount(() => {
   background: rgba(16, 34, 56, 0.32);
 }
 .ord-dlg {
-  width: 400px;
+  width: 420px;
   max-width: 92vw;
   padding: 16px 18px 14px;
   background: #fff;
   border-radius: 10px;
   box-shadow: 0 16px 40px rgba(12, 34, 60, 0.28);
+}
+.ord-dlg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ord-dlg-key {
+  flex: none;
+  width: 62px;
+  font-size: 12.5px;
+  color: #5a6b7d;
+}
+.ord-dlg-key i {
+  margin-left: 2px;
+  font-style: normal;
+  color: #e15555;
+}
+.ord-dlg-sel {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: #14283f;
+  background: #fff;
+  border: 1px solid #cdd9e6;
+  border-radius: 7px;
+  outline: none;
+}
+.ord-dlg-sel:focus {
+  border-color: #2f7be0;
+  box-shadow: 0 0 0 2px rgba(47, 123, 224, 0.15);
+}
+.ord-dlg-sel.unit {
+  flex: none;
+  width: 76px;
+}
+.ord-dlg-dose {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: #14283f;
+  background: #fbfdff;
+  border: 1px solid #cdd9e6;
+  border-radius: 7px;
+  outline: none;
+}
+.ord-dlg-dose:focus {
+  background: #fff;
+  border-color: #2f7be0;
+  box-shadow: 0 0 0 2px rgba(47, 123, 224, 0.15);
 }
 .ord-dlg-h {
   display: flex;
