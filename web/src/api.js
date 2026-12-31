@@ -38,6 +38,5 @@ export const api = {
   adopt: (id, items) => http.post(`/doctor/preconsult/${id}/adopt`, { items }),
   saveEmr: (payload) => http.post('/doctor/emr', payload),
   getEmr: (id) => http.get(`/doctor/emr/${id}`),
-  stats: () => http.get('/doctor/stats/adoption'),
   byCode: (code) => http.get(`/preconsult/${code}`)
 }
