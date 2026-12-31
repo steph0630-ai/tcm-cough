@@ -7,7 +7,7 @@ from core.response import ApiError, ok
 from core.security import get_current_doctor
 from db import models
 from engines import prescription as prescription_engine
-from services import emr, preconsult
+from services import emr, order_catalog, preconsult
 from services.preconsult import STATUSES
 
 router = APIRouter(prefix="/api/v1/doctor", tags=["doctor"])
@@ -151,6 +151,20 @@ def create_or_update_emr(req: EmrReq, doctor: dict = Depends(get_current_doctor)
 @router.get("/emr/{emr_id}")
 def get_emr(emr_id: int, doctor: dict = Depends(get_current_doctor)):
     return ok(emr.get_emr(emr_id))
+
+
+@router.get("/orders")
+def list_orders(
+    kw: str | None = Query(default=None, description="关键字（名称/别名/用法/类型，空格分词）"),
+    type: str | None = Query(default=None, description="检查 / 检验 / 西药 / 中药"),
+    limit: int = Query(default=30, ge=1, le=200),
+    doctor: dict = Depends(get_current_doctor),
+):
+    """医嘱字典库查询：检查 / 检验 / 西药 / 中药（中成药）。"""
+    if type and type not in order_catalog.ORDER_TYPES:
+        raise ApiError(f"type 仅支持: {', '.join(order_catalog.ORDER_TYPES)}")
+    items = order_catalog.search(kw or "", type, limit)
+    return ok({"total": len(order_catalog.list_orders()), "count": len(items), "types": list(order_catalog.ORDER_TYPES), "items": items})
 
 
 @router.get("/herbs")

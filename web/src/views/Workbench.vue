@@ -143,25 +143,36 @@ function syncDxToEmr() {
 // ---------------- 右侧「开医嘱」：输入名称查库 → 点击结果自动写入病历「处置」 ----------------
 const ORDER_TYPES = ['检查', '检验', '西药', '中药']
 const ORDER_CLASS = { 检查: 'chk', 检验: 'lab', 西药: 'west', 中药: 'tcm' }
-const BASE_ORDERS = [
-  { id: 'chk-dr', type: '检查', name: '胸部正位片（DR）', kw: '胸片 X线 拍片 胸透' },
-  { id: 'chk-ct', type: '检查', name: '胸部 CT 平扫', kw: '胸片 CT 影像' },
-  { id: 'chk-pft', type: '检查', name: '肺功能检查', kw: '肺功能 通气' },
-  { id: 'chk-ecg', type: '检查', name: '心电图', kw: '心电 ECG' },
-  { id: 'lab-cbc', type: '检验', name: '血常规', kw: '血象 白细胞 化验' },
-  { id: 'lab-crp', type: '检验', name: 'C 反应蛋白（CRP）', kw: 'CRP 炎症 化验' },
-  { id: 'lab-mp', type: '检验', name: '肺炎支原体抗体', kw: '支原体 抗体 化验' },
-  { id: 'lab-virus', type: '检验', name: '呼吸道病毒抗原检测', kw: '病毒 甲流 乙流 抗原 化验' },
-  { id: 'lab-sputum', type: '检验', name: '痰培养 + 药敏', kw: '痰 培养 药敏 细菌' },
+// 医嘱字典库：由后端 /doctor/orders 下发（data/orders.json：检查 / 检验 / 西药 / 中药）
+// FALLBACK_ORDERS 仅在接口不可用时兜底，保证离线也能开立最常用的几项
+const FALLBACK_ORDERS = [
+  { id: 'chk-dr', type: '检查', name: '胸部正位片（DR）', detail: '', kw: '胸片 X线 拍片 胸透' },
+  { id: 'chk-ct', type: '检查', name: '胸部 CT 平扫', detail: '', kw: '胸片 CT 影像' },
+  { id: 'chk-pft', type: '检查', name: '肺功能检查', detail: '', kw: '肺功能 通气' },
+  { id: 'chk-ecg', type: '检查', name: '心电图', detail: '', kw: '心电 ECG' },
+  { id: 'lab-cbc', type: '检验', name: '血常规', detail: '', kw: '血象 白细胞 化验' },
+  { id: 'lab-crp', type: '检验', name: 'C 反应蛋白（CRP）', detail: '', kw: 'CRP 炎症 化验' },
   { id: 'west-ambroxol', type: '西药', name: '盐酸氨溴索片 30mg', detail: '口服 30mg 每日3次', kw: '氨溴索 化痰 祛痰 黏液' },
-  { id: 'west-methoxyphenamine', type: '西药', name: '复方甲氧那明胶囊', detail: '口服 2粒 每日3次', kw: '甲氧那明 止咳 平喘' },
-  { id: 'west-amoxicillin', type: '西药', name: '阿莫西林胶囊 0.25g', detail: '口服 0.5g 每日3次', kw: '阿莫西林 抗生素 消炎' },
-  { id: 'west-dextromethorphan', type: '西药', name: '氢溴酸右美沙芬片 15mg', detail: '口服 15mg 每日3次', kw: '右美沙芬 止咳' }
+  { id: 'west-methoxyphenamine', type: '西药', name: '复方甲氧那明胶囊', detail: '口服 2粒 每日3次', kw: '甲氧那明 止咳 平喘' }
 ]
+const orderDict = ref([]) // 后端医嘱字典全量
+const orderLibReady = ref(false)
+const orderLib = computed(() => (orderDict.value.length ? orderDict.value : FALLBACK_ORDERS))
 const extraOrders = ref([])
 const orderKw = ref('')
 const orderPick = ref([]) // 当前已开医嘱 id
 const openedShow = ref(false) // 点击病历「处置」框时，开医嘱面板显示已开医嘱列表
+
+async function loadOrders() {
+  try {
+    const d = await api.orders({ limit: 200 })
+    orderDict.value = d.items || []
+    orderLibReady.value = orderDict.value.length > 0
+  } catch {
+    orderDict.value = []
+    orderLibReady.value = false
+  }
+}
 
 const tcmOrder = computed(() => {
   const name = (form.formula || quotedRx.value.formula || '').trim()
@@ -176,26 +187,43 @@ const tcmOrder = computed(() => {
 // 医嘱名称全局去重（同名检查/药品只保留一条，搜索时自动带出所属类型）
 const orderList = computed(() => {
   const seen = new Set()
-  return [tcmOrder.value, ...BASE_ORDERS, ...extraOrders.value].filter((o) => {
+  return [tcmOrder.value, ...orderLib.value, ...extraOrders.value].filter((o) => {
     const key = o.name.trim()
     if (seen.has(key)) return false
     seen.add(key)
     return true
   })
 })
-// 搜索建议：输入关键字后查库匹配（名称 / 别名 / 用法 / 类型），最多显示 20 条
+// 搜索建议：输入关键字查库（与后端 _score 一致的匹配规则），名称精确 > 前缀 > 包含 > 别名 > 用法 > 类型
 const suggestOrders = computed(() => {
-  const kw = orderKw.value.trim().toLowerCase()
-  if (!kw) return []
-  return orderList.value
-    .filter(
-      (o) =>
-        o.name.toLowerCase().includes(kw) ||
-        (o.detail || '').toLowerCase().includes(kw) ||
-        (o.kw || '').toLowerCase().includes(kw) ||
-        o.type.includes(kw)
-    )
+  const raw = orderKw.value.trim().toLowerCase()
+  if (!raw) return []
+  const tokens = raw.split(/\s+/).filter(Boolean)
+  const hits = []
+  for (const o of orderList.value) {
+    const name = (o.name || '').toLowerCase()
+    const kw = (o.kw || '').toLowerCase()
+    const detail = (o.detail || '').toLowerCase()
+    let score = 0
+    let ok = true
+    for (const t of tokens) {
+      if (name === t) score += 100
+      else if (name.startsWith(t)) score += 50
+      else if (name.includes(t)) score += 30
+      else if (kw.includes(t)) score += 15
+      else if (detail.includes(t)) score += 8
+      else if (o.type.includes(t)) score += 5
+      else {
+        ok = false
+        break
+      }
+    }
+    if (ok) hits.push([score, o])
+  }
+  return hits
+    .sort((a, b) => b[0] - a[0])
     .slice(0, 20)
+    .map((x) => x[1])
 })
 
 // 已开医嘱（按 检查 / 检验 / 西药 / 中药 顺序）
@@ -332,7 +360,7 @@ function applyEmr(rec) {
   for (const o of ords) {
     if (!o || !o.id) continue
     orderPick.value.push(o.id)
-    if (o.id !== 'tcm-rx' && !BASE_ORDERS.some((b) => b.id === o.id) && !extraOrders.value.some((x) => x.id === o.id)) {
+    if (o.id !== 'tcm-rx' && !orderList.value.some((x) => x.id === o.id)) {
       extraOrders.value.push({
         id: o.id,
         type: o.type || '西药',
@@ -927,6 +955,7 @@ function onKeydown(e) {
 onMounted(() => {
   load()
   loadHerbs()
+  loadOrders()
   window.addEventListener('resize', onWinResize)
   window.addEventListener('pagehide', flushOnUnload)
   window.addEventListener('keydown', onKeydown)
@@ -1258,6 +1287,7 @@ onBeforeUnmount(() => {
           <div class="q-pane-head">
             <b>开医嘱</b>
             <span class="q-pane-sub">输入药名 / 检查 / 检验检索，点击结果自动带入病历「处置」</span>
+            <span v-if="orderLibReady" class="q-lib-badge" :title="`后端医嘱字典库：检查 / 检验 / 西药 / 中药 共 ${orderDict.length} 项`">字典库 {{ orderDict.length }} 项</span>
           </div>
           <div class="q-order-search">
             <input
@@ -1272,7 +1302,7 @@ onBeforeUnmount(() => {
           <!-- 搜索结果：点击即开立并自动写入处置 -->
           <div v-if="orderKw.trim()" class="q-order-list">
             <div v-if="!suggestOrders.length" class="q-order-empty">
-              未找到「{{ orderKw.trim() }}」相关项目（可试：胸片、血常规、氨溴索、中药）
+              未找到「{{ orderKw.trim() }}」相关项目（可试：胸片、血常规、氨溴索、连花清瘟）
             </div>
             <div
               v-for="o in suggestOrders"
@@ -2269,6 +2299,18 @@ onBeforeUnmount(() => {
   min-width: 110px;
   font-size: 11px;
   color: #8b98a5;
+}
+.q-lib-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: #1d6fd6;
+  background: #eaf3ff;
+  border: 1px solid #c6defb;
+  border-radius: 9px;
+  white-space: nowrap;
+  cursor: default;
 }
 .q-btn.mini {
   height: 24px;

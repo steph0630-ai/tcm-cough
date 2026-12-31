@@ -39,5 +39,6 @@ export const api = {
   saveEmr: (payload) => http.post('/doctor/emr', payload),
   getEmr: (id) => http.get(`/doctor/emr/${id}`),
   herbs: () => http.get('/doctor/herbs'),
+  orders: (params) => http.get('/doctor/orders', { params: params || {} }),
   byCode: (code) => http.get(`/preconsult/${code}`)
 }
