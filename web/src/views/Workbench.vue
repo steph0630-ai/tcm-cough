@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 
@@ -23,6 +23,30 @@ const quoteIdx = ref(0)
 const pick = reactive({ diagnosis: true })
 const symptomPick = ref([]) // 已勾选要引用的标准症状
 const herbPick = ref([]) // 已勾选要引用的药味
+
+// 圆球位置（可拖动；null 表示默认右下角）
+const fabPos = reactive({ x: null, y: null })
+const fabDragging = ref(false)
+const fabStyle = computed(() => {
+  if (fabPos.x == null || fabPos.y == null) return {}
+  return { left: fabPos.x + 'px', top: fabPos.y + 'px', right: 'auto', bottom: 'auto' }
+})
+let fabDrag = null
+let fabSuppressClick = false
+
+// 弹窗尺寸（可拖动右下角调整）
+const quoteSize = reactive({ w: 760, h: 0 }) // h=0 表示高度自适应
+const modalStyle = computed(() => {
+  const s = { width: quoteSize.w + 'px' }
+  if (quoteSize.h) {
+    s.height = quoteSize.h + 'px'
+    s.maxHeight = '92vh'
+  } else {
+    // 未手动调过高度时默认 80vh，留出向上/向下调整的余量
+    s.maxHeight = '80vh'
+  }
+  return s
+})
 
 // 电子病历：进入时全部为空，由医生填写或从手机端结果引用
 const form = reactive({
@@ -167,6 +191,90 @@ function openQuote() {
   pick.diagnosis = true
   symptomPick.value = [...matchedAll.value]
   herbPick.value = allHerbNames()
+}
+
+// ---------------- 圆球拖动 / 弹窗缩放 ----------------
+function clampFab(x, y) {
+  const w = 66
+  const maxX = window.innerWidth - w - 4
+  const maxY = window.innerHeight - w - 4
+  return {
+    x: Math.round(Math.min(Math.max(4, x), Math.max(4, maxX))),
+    y: Math.round(Math.min(Math.max(4, y), Math.max(4, maxY)))
+  }
+}
+
+function onFabDown(e) {
+  if (e.button !== 0) return
+  const rect = e.currentTarget.getBoundingClientRect()
+  fabSuppressClick = false
+  fabDrag = { sx: e.clientX, sy: e.clientY, ox: rect.left, oy: rect.top, moved: false }
+  window.addEventListener('pointermove', onFabMove)
+  window.addEventListener('pointerup', onFabUp)
+}
+
+function onFabMove(e) {
+  if (!fabDrag) return
+  const dx = e.clientX - fabDrag.sx
+  const dy = e.clientY - fabDrag.sy
+  if (!fabDrag.moved && Math.hypot(dx, dy) < 5) return
+  fabDrag.moved = true
+  fabDragging.value = true
+  const p = clampFab(fabDrag.ox + dx, fabDrag.oy + dy)
+  fabPos.x = p.x
+  fabPos.y = p.y
+}
+
+function onFabUp() {
+  window.removeEventListener('pointermove', onFabMove)
+  window.removeEventListener('pointerup', onFabUp)
+  if (fabDrag?.moved) fabSuppressClick = true
+  fabDrag = null
+  fabDragging.value = false
+}
+
+function onFabClick() {
+  if (fabSuppressClick) {
+    fabSuppressClick = false
+    return
+  }
+  openQuote()
+}
+
+let rzDrag = null
+function onResizeDown(e) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  const modal = e.currentTarget.closest('.q-modal')
+  if (!modal) return
+  rzDrag = { sx: e.clientX, sy: e.clientY, w: modal.offsetWidth, h: modal.offsetHeight }
+  window.addEventListener('pointermove', onResizeMove)
+  window.addEventListener('pointerup', onResizeUp)
+}
+
+function onResizeMove(e) {
+  if (!rzDrag) return
+  const maxW = Math.max(480, Math.floor(window.innerWidth * 0.96))
+  const maxH = Math.max(320, Math.floor(window.innerHeight * 0.92))
+  const w = Math.min(Math.max(480, rzDrag.w + (e.clientX - rzDrag.sx)), maxW)
+  const h = Math.min(Math.max(320, rzDrag.h + (e.clientY - rzDrag.sy)), maxH)
+  quoteSize.w = Math.round(w)
+  quoteSize.h = Math.round(h)
+}
+
+function onResizeUp() {
+  window.removeEventListener('pointermove', onResizeMove)
+  window.removeEventListener('pointerup', onResizeUp)
+  rzDrag = null
+}
+
+function onWinResize() {
+  if (fabPos.x != null && fabPos.y != null) {
+    const p = clampFab(fabPos.x, fabPos.y)
+    fabPos.x = p.x
+    fabPos.y = p.y
+  }
 }
 
 function selectTop(idx) {
@@ -378,6 +486,15 @@ function doPrint() {
 onMounted(() => {
   load()
   loadHerbs()
+  window.addEventListener('resize', onWinResize)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWinResize)
+  window.removeEventListener('pointermove', onFabMove)
+  window.removeEventListener('pointerup', onFabUp)
+  window.removeEventListener('pointermove', onResizeMove)
+  window.removeEventListener('pointerup', onResizeUp)
 })
 </script>
 
@@ -578,16 +695,24 @@ onMounted(() => {
       </section>
     </div>
 
-    <!-- 悬浮圆球：打开患者手机端预问诊结果 -->
-    <button v-if="detail" class="fab no-print" title="查看患者手机端预问诊结果" @click="openQuote">
+    <!-- 悬浮圆球：可拖动，点击打开患者手机端预问诊结果 -->
+    <button
+      v-if="detail"
+      class="fab no-print"
+      :class="{ dragging: fabDragging }"
+      :style="fabStyle"
+      :title="'查看患者手机端预问诊结果（可拖动移动位置）'"
+      @pointerdown="onFabDown"
+      @click="onFabClick"
+    >
       <svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2" /><path d="M11 18.3h2" /></svg>
       <span>手机端结果</span>
       <i class="fab-dot" v-if="topList.length"></i>
     </button>
 
     <!-- 弹窗：患者手机端（安卓端）结果 -->
-    <div v-if="quoteVisible" class="q-mask no-print" @click.self="quoteVisible = false">
-      <div class="q-modal">
+    <div v-if="quoteVisible" class="q-mask no-print" @mousedown.self="quoteVisible = false">
+      <div class="q-modal" :style="modalStyle">
         <div class="q-head">
           <div>
             <div class="q-title">患者手机端预问诊结果</div>
@@ -732,11 +857,12 @@ onMounted(() => {
         </div>
 
         <div class="q-foot">
-          <span class="q-foot-tip">可逐项勾选症状与药味；点「引用所选」只填入勾选内容（覆盖病历对应字段）</span>
+          <span class="q-foot-tip">可逐项勾选症状与药味；点「引用所选」只填入勾选内容（覆盖病历对应字段）；拖动右下角可调整弹窗大小</span>
           <button class="q-btn" @click="quoteVisible = false">取消</button>
           <button class="q-btn primary" :disabled="!pickedCount" @click="applyQuote(false)">引用所选（{{ pickedCount }}/3）</button>
           <button class="q-btn all" @click="applyQuote(true)">全部引用</button>
         </div>
+        <div class="q-resize" title="拖动调整弹窗大小" @pointerdown="onResizeDown"></div>
       </div>
     </div>
   </div>
@@ -1167,10 +1293,18 @@ onMounted(() => {
   letter-spacing: 0.5px;
   transition: transform 0.15s, box-shadow 0.15s;
   animation: fab-pulse 2.4s ease-in-out infinite;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .fab:hover {
   transform: scale(1.06);
   box-shadow: 0 8px 22px rgba(31, 111, 208, 0.55), 0 0 0 6px rgba(31, 111, 208, 0.18);
+}
+.fab.dragging {
+  cursor: grabbing;
+  transform: none;
+  transition: none;
 }
 .fab svg {
   width: 20px;
@@ -1214,9 +1348,10 @@ onMounted(() => {
   padding: 24px;
 }
 .q-modal {
+  position: relative;
   width: 760px;
   max-width: 96vw;
-  max-height: 90vh;
+  max-height: 92vh;
   display: flex;
   flex-direction: column;
   background: #fff;
@@ -1224,6 +1359,23 @@ onMounted(() => {
   overflow: hidden;
   box-shadow: 0 18px 48px rgba(15, 35, 60, 0.28);
   font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+/* 弹窗右下角缩放手柄 */
+.q-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 5;
+  background: linear-gradient(135deg, transparent 0 46%, #b9c7d8 46% 53%, transparent 53% 62%, #b9c7d8 62% 69%, transparent 69%);
+  opacity: 0.75;
+}
+.q-resize:hover {
+  opacity: 1;
+  background: linear-gradient(135deg, transparent 0 46%, #1f6fd0 46% 53%, transparent 53% 62%, #1f6fd0 62% 69%, transparent 69%);
 }
 .q-head {
   flex: none;
@@ -1558,7 +1710,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
+  padding: 10px 30px 10px 16px;
   border-top: 1px solid #e6ebf2;
   background: #fff;
 }
