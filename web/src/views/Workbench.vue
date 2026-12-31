@@ -34,10 +34,17 @@ const fabStyle = computed(() => {
 let fabDrag = null
 let fabSuppressClick = false
 
-// 弹窗尺寸（可拖动右下角调整）
+// 悬浮窗尺寸与位置（可拖动标题栏移动、拖动右下角调整大小；无遮罩，不阻挡病历录入）
 const quoteSize = reactive({ w: 760, h: 0 }) // h=0 表示高度自适应
+const quotePos = reactive({ x: null, y: null })
+const quoteDragging = ref(false)
+const modalEl = ref(null)
 const modalStyle = computed(() => {
   const s = { width: quoteSize.w + 'px' }
+  if (quotePos.x != null) {
+    s.left = quotePos.x + 'px'
+    s.top = quotePos.y + 'px'
+  }
   if (quoteSize.h) {
     s.height = quoteSize.h + 'px'
     s.maxHeight = '92vh'
@@ -186,11 +193,59 @@ function tongueSet() {
 }
 
 function openQuote() {
+  ensureQuotePos()
   quoteVisible.value = true
   quoteIdx.value = 0
   pick.diagnosis = true
   symptomPick.value = [...matchedAll.value]
   herbPick.value = allHerbNames()
+}
+
+// ---------------- 悬浮窗位置与拖动 ----------------
+function clampQuotePos(x, y, w, h) {
+  const el = modalEl.value
+  const mw = w ?? (el ? el.offsetWidth : quoteSize.w)
+  const mh = h ?? (el ? el.offsetHeight : quoteSize.h || window.innerHeight * 0.8)
+  const maxX = Math.max(0, window.innerWidth - mw)
+  const maxY = Math.max(0, window.innerHeight - mh)
+  return {
+    x: Math.round(Math.min(Math.max(0, x), maxX)),
+    y: Math.round(Math.min(Math.max(0, y), maxY))
+  }
+}
+
+function ensureQuotePos() {
+  if (quotePos.x != null && quotePos.y != null) return
+  const w = Math.min(quoteSize.w, Math.floor(window.innerWidth * 0.96))
+  const h = quoteSize.h || Math.floor(window.innerHeight * 0.8)
+  quotePos.x = Math.max(0, window.innerWidth - w - 16)
+  quotePos.y = Math.max(12, Math.round((window.innerHeight - h) / 2))
+}
+
+let quoteDrag = null
+function onQuoteDragDown(e) {
+  if (e.button !== 0) return
+  if (e.target.closest('.q-close')) return
+  if (quotePos.x == null || quotePos.y == null) ensureQuotePos()
+  e.preventDefault()
+  quoteDrag = { sx: e.clientX, sy: e.clientY, ox: quotePos.x, oy: quotePos.y }
+  quoteDragging.value = true
+  window.addEventListener('pointermove', onQuoteDragMove)
+  window.addEventListener('pointerup', onQuoteDragUp)
+}
+
+function onQuoteDragMove(e) {
+  if (!quoteDrag) return
+  const p = clampQuotePos(quoteDrag.ox + (e.clientX - quoteDrag.sx), quoteDrag.oy + (e.clientY - quoteDrag.sy))
+  quotePos.x = p.x
+  quotePos.y = p.y
+}
+
+function onQuoteDragUp() {
+  window.removeEventListener('pointermove', onQuoteDragMove)
+  window.removeEventListener('pointerup', onQuoteDragUp)
+  quoteDrag = null
+  quoteDragging.value = false
 }
 
 // ---------------- 圆球拖动 / 弹窗缩放 ----------------
@@ -267,6 +322,12 @@ function onResizeUp() {
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('pointerup', onResizeUp)
   rzDrag = null
+  // 缩放后把悬浮窗收回视口内
+  if (quotePos.x != null && quotePos.y != null) {
+    const p = clampQuotePos(quotePos.x, quotePos.y)
+    quotePos.x = p.x
+    quotePos.y = p.y
+  }
 }
 
 function onWinResize() {
@@ -274,6 +335,11 @@ function onWinResize() {
     const p = clampFab(fabPos.x, fabPos.y)
     fabPos.x = p.x
     fabPos.y = p.y
+  }
+  if (quotePos.x != null && quotePos.y != null) {
+    const p = clampQuotePos(quotePos.x, quotePos.y)
+    quotePos.x = p.x
+    quotePos.y = p.y
   }
 }
 
@@ -335,8 +401,7 @@ function applyQuote(all) {
     if (!form.formula) form.formula = quotedRx.value.formula || t.formula || ''
     done.push(`方药 ${chosen.length} 味`)
   }
-  quoteVisible.value = false
-  ElMessage.success(`已引用：${done.join('、')}`)
+  ElMessage.success(`已引用：${done.join('、')}（悬浮窗可继续引用或点 × 关闭）`)
 }
 
 // ---------------- 医生手工编辑处方 ----------------
@@ -495,6 +560,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onFabUp)
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('pointerup', onResizeUp)
+  window.removeEventListener('pointermove', onQuoteDragMove)
+  window.removeEventListener('pointerup', onQuoteDragUp)
 })
 </script>
 
@@ -710,18 +777,23 @@ onBeforeUnmount(() => {
       <i class="fab-dot" v-if="topList.length"></i>
     </button>
 
-    <!-- 弹窗：患者手机端（安卓端）结果 -->
-    <div v-if="quoteVisible" class="q-mask no-print" @mousedown.self="quoteVisible = false">
-      <div class="q-modal" :style="modalStyle">
-        <div class="q-head">
-          <div>
-            <div class="q-title">患者手机端预问诊结果</div>
-            <div class="q-sub">
-              患者：{{ patientName }}（{{ patientSex }} · {{ patientAge }}）　单号：{{ detail.code }}　提交：{{ detail.created_at }}
-            </div>
+    <!-- 悬浮窗：患者手机端（安卓端）结果（无遮罩，可拖动；不阻挡在病历中录入） -->
+    <div
+      v-if="quoteVisible"
+      ref="modalEl"
+      class="q-modal no-print"
+      :class="{ dragging: quoteDragging }"
+      :style="modalStyle"
+    >
+      <div class="q-head" title="按住标题栏拖动窗口" @pointerdown="onQuoteDragDown">
+        <div>
+          <div class="q-title">患者手机端预问诊结果</div>
+          <div class="q-sub">
+            患者：{{ patientName }}（{{ patientSex }} · {{ patientAge }}）　单号：{{ detail.code }}　提交：{{ detail.created_at }}
           </div>
-          <button class="q-close" @click="quoteVisible = false">×</button>
         </div>
+        <button class="q-close" title="关闭悬浮窗" @pointerdown.stop @click="quoteVisible = false">×</button>
+      </div>
 
         <div class="q-body">
           <!-- 1. 患者提供的症状 -->
@@ -857,14 +929,13 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="q-foot">
-          <span class="q-foot-tip">可逐项勾选症状与药味；点「引用所选」只填入勾选内容（覆盖病历对应字段）；拖动右下角可调整弹窗大小</span>
-          <button class="q-btn" @click="quoteVisible = false">取消</button>
+          <span class="q-foot-tip">按住标题栏拖动窗口，拖动右下角调整大小；悬浮窗打开时仍可在左侧病历中继续录入</span>
+          <button class="q-btn" @click="quoteVisible = false">收起</button>
           <button class="q-btn primary" :disabled="!pickedCount" @click="applyQuote(false)">引用所选（{{ pickedCount }}/3）</button>
           <button class="q-btn all" @click="applyQuote(true)">全部引用</button>
         </div>
-        <div class="q-resize" title="拖动调整弹窗大小" @pointerdown="onResizeDown"></div>
+        <div class="q-resize" title="拖动调整悬浮窗大小" @pointerdown="onResizeDown"></div>
       </div>
-    </div>
   </div>
 </template>
 
@@ -1336,19 +1407,10 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 弹窗 */
-.q-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(16, 32, 52, 0.42);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
+/* 悬浮窗（无遮罩、可拖动、可缩放，不阻挡底层病历录入） */
 .q-modal {
-  position: relative;
+  position: fixed;
+  z-index: 60;
   width: 760px;
   max-width: 96vw;
   max-height: 92vh;
@@ -1357,6 +1419,7 @@ onBeforeUnmount(() => {
   background: #fff;
   border-radius: 8px;
   overflow: hidden;
+  border: 1px solid #cfdcec;
   box-shadow: 0 18px 48px rgba(15, 35, 60, 0.28);
   font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
@@ -1385,6 +1448,13 @@ onBeforeUnmount(() => {
   padding: 12px 16px 10px;
   background: linear-gradient(90deg, #1f6fd0, #3a8ee6);
   color: #fff;
+  cursor: move;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.q-modal.dragging .q-head {
+  cursor: grabbing;
 }
 .q-title {
   font-size: 15px;
