@@ -11,7 +11,10 @@ data class ApiResponse<T>(
 data class PreconsultReq(
     val text: String,
     @SerializedName("device_id") val deviceId: String,
-    @SerializedName("use_llm") val useLlm: Boolean = true
+    @SerializedName("use_llm") val useLlm: Boolean = true,
+    val name: String = "",
+    val sex: String = "",
+    val age: String = ""
 )
 
 data class Evidence(

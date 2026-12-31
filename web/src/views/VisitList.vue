@@ -98,6 +98,14 @@ watch(
           </template>
         </el-table-column>
         <el-table-column prop="code" label="单号" width="86" />
+        <el-table-column label="患者" width="130">
+          <template #default="{ row }">
+            <span>{{ row.patient_name || '匿名患者' }}</span>
+            <span v-if="row.patient_sex || row.patient_age" class="p-dim">
+              {{ [row.patient_sex, row.patient_age].filter(Boolean).join(' ') }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column prop="id" label="预问诊 ID" width="118" />
         <el-table-column prop="raw_text" label="症状主诉" min-width="260" show-overflow-tooltip />
         <el-table-column prop="top1_syndrome" label="AI 首选证型" width="126" />
@@ -116,7 +124,7 @@ watch(
     </div>
 
     <div class="pane-foot">
-      共 {{ rows.length }} 条 · 双击行可打开 · 待接诊单在医生工作台内完成审核并归档
+      共 {{ rows.length }} 条 · 双击行可打开 · 进入工作台后电子病历默认空白，可点击圆球引用患者手机端预问诊结果
     </div>
   </div>
 </template>
@@ -222,5 +230,10 @@ watch(
   font-size: 11px;
   color: #97a2ae;
   border-top: 1px solid #e6ebf2;
+}
+.p-dim {
+  margin-left: 5px;
+  font-size: 11px;
+  color: #8b98a5;
 }
 </style>

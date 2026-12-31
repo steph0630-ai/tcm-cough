@@ -100,3 +100,68 @@ def test_asr_and_tongue_placeholder(client):
     assert r.status_code in (200, 503)
     r2 = client.post("/api/v1/tongue", files={"file": ("t.jpg", b"\xff\xd8\xff\xe0", "image/jpeg")})
     assert r2.status_code in (200, 503)
+
+
+def test_patient_basic_info_and_herbs(client, auth):
+    r = client.post(
+        "/api/v1/preconsult",
+        json={
+            "text": "咳嗽声重，气急，咽痒，痰白清稀，恶寒无汗，鼻塞流清涕",
+            "device_id": "basic-info-dev",
+            "name": "李四",
+            "sex": "男",
+            "age": 42,
+        },
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["data"]["preconsult_id"]
+
+    detail = client.get(f"/api/v1/doctor/preconsult/{pid}", headers=auth).json()["data"]
+    assert detail["patient_name"] == "李四"
+    assert detail["patient_sex"] == "男"
+    assert detail["patient_age"] == "42"
+
+    items = client.get("/api/v1/doctor/preconsults", headers=auth).json()["data"]["items"]
+    row = next(x for x in items if x["id"] == pid)
+    assert row["patient_name"] == "李四" and row["patient_age"] == "42"
+
+    # 药材库列表供医生手工加药（需登录）
+    assert client.get("/api/v1/doctor/herbs").status_code == 401
+    herbs = client.get("/api/v1/doctor/herbs", headers=auth).json()["data"]["items"]
+    assert len(herbs) >= 50
+    ephedra = next(h for h in herbs if h["name"] == "麻黄")
+    assert ephedra["dose_min"] == 2 and ephedra["dose_max"] == 10
+
+
+def test_doctor_self_filled_emr_without_ai_quote(client, auth):
+    """医生不引用 AI 建议、自行填写证型与处方（修改项 before 为空）也应能归档。"""
+    created = _create(client)
+    pid = created["preconsult_id"]
+    client.get(f"/api/v1/doctor/preconsult/{pid}", headers=auth)
+    items = [
+        {"field": "syndrome", "action": "modify", "before": "", "after": "风寒袭肺证"},
+        {"field": "treatment", "action": "modify", "before": "", "after": "疏风散寒，宣肺止咳"},
+        {"field": "formula", "action": "modify", "before": "", "after": "三拗汤合止嗽散"},
+        {
+            "field": "prescription",
+            "action": "modify",
+            "before": "",
+            "after": "麻黄6g、杏仁9g、甘草6g",
+            "payload": {
+                "formula": "三拗汤合止嗽散",
+                "direction": "温",
+                "items": [
+                    {"herb": "麻黄", "dose": 6},
+                    {"herb": "杏仁", "dose": 9},
+                    {"herb": "甘草", "dose": 6},
+                ],
+            },
+        },
+    ]
+    r = client.post(f"/api/v1/doctor/preconsult/{pid}/adopt", headers=auth, json={"items": items})
+    body = r.json()
+    assert r.status_code == 200, body
+    emr = client.get(f"/api/v1/doctor/emr/{body['data']['emr_id']}", headers=auth).json()["data"]
+    assert emr["final_syndrome"] == "风寒袭肺证"
+    assert emr["formula"] == "三拗汤合止嗽散"
+    assert emr["herbs_text"] == "麻黄6g、杏仁9g、甘草6g"

@@ -40,7 +40,8 @@ def adopt(doctor_id: int, preconsult_id: str, items: list[dict]) -> dict:
             if action == "adopt":
                 after = before  # 直接采纳：before = after
             elif action == "modify":
-                if not before or not after or before == after:
+                # before 可为空（医生未引用 AI 建议、自行填写时），只要求 after 有内容且确有差异
+                if not after or before == after:
                     raise ApiError("修改操作需提供不同的 before / after")
             elif action == "reject":
                 after = ""
@@ -67,7 +68,8 @@ def adopt(doctor_id: int, preconsult_id: str, items: list[dict]) -> dict:
 def _recheck_prescription(payload: dict, ai: dict) -> dict:
     """对医生确认/修改后的方药再做一次安全校验；有 error 级问题直接拒绝提交。"""
     top = (ai.get("top") or [{}])[0]
-    direction = (top.get("prescription") or {}).get("direction")
+    # 医生可能引用的是 Top-2/Top-3 证型的方药，优先用处方自带的寒热方向
+    direction = payload.get("direction") or (top.get("prescription") or {}).get("direction")
     res = prescription.validate(payload["items"], direction=direction, flags=ai.get("flags") or [])
     errors = [w["message"] for w in res["warnings"] if w["level"] == "error"]
     if errors:

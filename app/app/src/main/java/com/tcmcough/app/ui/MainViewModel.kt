@@ -32,7 +32,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: "android-unknown"
     }
 
-    fun submit(text: String) {
+    fun submit(text: String, name: String = "", sex: String = "", age: String = "") {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) {
             _state.value = UiState(error = "请先描述您的咳嗽症状")
@@ -45,7 +45,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.value = UiState(loading = true)
             try {
-                val resp = ApiClient.service.preconsult(PreconsultReq(trimmed, deviceId))
+                val resp = ApiClient.service.preconsult(
+                    PreconsultReq(
+                        text = trimmed,
+                        deviceId = deviceId,
+                        name = name.trim(),
+                        sex = sex.trim(),
+                        age = age.trim()
+                    )
+                )
                 val data = resp.data
                 if (resp.code == 0 && data != null) {
                     _state.value = UiState(result = data)

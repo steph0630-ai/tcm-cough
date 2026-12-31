@@ -207,6 +207,29 @@ def _to_float(v):
         return None
 
 
+def list_herbs() -> list[dict]:
+    """药材库清单（供医生站手工加药时选择，避免手输别名导致无法校验）。"""
+    data = _data()
+    out = []
+    for name, h in data["herbs"].items():
+        out.append(
+            {
+                "name": name,
+                "pharm": h.get("pharm", name),
+                "nature": h.get("nature", ""),
+                "flavor": h.get("flavor", ""),
+                "dose_min": h.get("dose_min"),
+                "dose_max": h.get("dose_max"),
+                "unit": h.get("unit", "g"),
+                "effect": h.get("effect", ""),
+                "category": h.get("category", ""),
+                "decoction": h.get("decoction", ""),
+                "pregnancy": h.get("pregnancy", ""),
+            }
+        )
+    return out
+
+
 def build_prescription(syndrome_id: str, matched: list[str] | set[str], flags: list[str] | None = None) -> dict:
     """证型 -> 治法方药建议：模板实例化 + 随证加减 + 安全校验。"""
     data = _data()
@@ -249,6 +272,7 @@ def build_prescription(syndrome_id: str, matched: list[str] | set[str], flags: l
             "dose_min": i.get("dose_min"),
             "dose_max": i.get("dose_max"),
             "decoction": i.get("decoction", ""),
+            "effect": i.get("effect", ""),
             "origin": i.get("origin", "模板"),
             "alert": i.get("alert", ""),
         }

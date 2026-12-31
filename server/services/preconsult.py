@@ -32,12 +32,14 @@ def _gen_id(conn) -> str:
 
 
 def create(device_id: str, text: str, audio_id: str | None = None, tongue_id: str | None = None,
-           use_llm: bool = True, flags: list[str] | None = None) -> dict:
+           use_llm: bool = True, flags: list[str] | None = None,
+           name: str = "", sex: str = "", age: str = "") -> dict:
     text = (text or "").strip()
     if not text:
         raise ApiError("症状描述不能为空")
     if len(text) > 2000:
         raise ApiError("症状描述过长（不超过 2000 字）")
+    name, sex, age = (name or "").strip()[:32], (sex or "").strip()[:8], str(age or "").strip()[:16]
 
     # 风险闸门先行：命中直接返回转诊提示，不生成预问诊单（不落库）
     gate = check_risk(text)
@@ -68,12 +70,16 @@ def create(device_id: str, text: str, audio_id: str | None = None, tongue_id: st
         pid = _gen_id(conn)
         code = _gen_code(conn)
         conn.execute(
-            "INSERT INTO preconsultation (id, code, patient_id, raw_text, matched_json, ai_result_json, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+            "INSERT INTO preconsultation (id, code, patient_id, patient_name, patient_sex, patient_age,"
+            " raw_text, matched_json, ai_result_json, status, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
             (
                 pid,
                 code,
                 patient_id,
+                name,
+                sex,
+                age,
                 text,
                 json.dumps(result["matched"], ensure_ascii=False),
                 json.dumps(result, ensure_ascii=False),

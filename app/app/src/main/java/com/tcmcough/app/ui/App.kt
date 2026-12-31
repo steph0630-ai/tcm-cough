@@ -77,8 +77,11 @@ fun TcmCoughApp(vm: MainViewModel) {
 }
 
 @Composable
-private fun InputScreen(state: UiState, onSubmit: (String) -> Unit) {
+private fun InputScreen(state: UiState, onSubmit: (String, String, String, String) -> Unit) {
     var text by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var sex by remember { mutableStateOf("男") }
+    var age by remember { mutableStateOf("") }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -88,11 +91,37 @@ private fun InputScreen(state: UiState, onSubmit: (String) -> Unit) {
         Text("中医咳嗽预问诊", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(4.dp))
         Text(
-            "请用自己的话描述咳嗽情况：咳嗽声音、痰的颜色与多少、怕冷还是怕热、口干与否、舌苔与脉象等。",
+            "请填写基本信息，并用您自己的话描述咳嗽情况：咳嗽声音、痰的颜色与多少、怕冷还是怕热、口干与否、舌苔与脉象等。",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                label = { Text("姓名") },
+                placeholder = { Text("选填") }
+            )
+            OutlinedTextField(
+                value = age,
+                onValueChange = { age = it },
+                modifier = Modifier.weight(0.8f),
+                singleLine = true,
+                label = { Text("年龄") },
+                placeholder = { Text("如 35") }
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("性别：", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AssistChip(onClick = { sex = "男" }, label = { Text(if (sex == "男") "✓ 男" else "男", fontSize = 12.sp) })
+            AssistChip(onClick = { sex = "女" }, label = { Text(if (sex == "女") "✓ 女" else "女", fontSize = 12.sp) })
+        }
+        Spacer(Modifier.height(12.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             EXAMPLES.forEach { (label, example) ->
@@ -116,7 +145,7 @@ private fun InputScreen(state: UiState, onSubmit: (String) -> Unit) {
         Spacer(Modifier.height(16.dp))
 
         Button(
-            onClick = { onSubmit(text) },
+            onClick = { onSubmit(text, name, sex, age) },
             enabled = !state.loading,
             modifier = Modifier.fillMaxWidth()
         ) {

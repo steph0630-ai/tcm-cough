@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from core.response import ApiError, ok
 from core.security import get_current_doctor
 from db import models
+from engines import prescription as prescription_engine
 from services import emr, preconsult
 from services.preconsult import STATUSES
 
@@ -57,7 +58,8 @@ def list_preconsults(status: str | None = Query(default=None), doctor: dict = De
     if status and status not in STATUSES:
         raise ApiError(f"status 仅支持: {', '.join(STATUSES)}")
     sql = (
-        "SELECT p.id, p.code, p.patient_id, p.raw_text, p.status, p.created_at, p.ai_result_json"
+        "SELECT p.id, p.code, p.patient_id, p.patient_name, p.patient_sex, p.patient_age,"
+        " p.raw_text, p.status, p.created_at, p.ai_result_json"
         " FROM preconsultation p"
     )
     params: tuple = ()
@@ -76,6 +78,9 @@ def list_preconsults(status: str | None = Query(default=None), doctor: dict = De
                 "id": r["id"],
                 "code": r["code"],
                 "patient_id": r["patient_id"],
+                "patient_name": r["patient_name"],
+                "patient_sex": r["patient_sex"],
+                "patient_age": r["patient_age"],
                 "raw_text": r["raw_text"],
                 "status": r["status"],
                 "created_at": r["created_at"],
@@ -108,6 +113,9 @@ def get_preconsult_detail(preconsult_id: str, doctor: dict = Depends(get_current
             "id": row["id"],
             "code": row["code"],
             "patient_id": row["patient_id"],
+            "patient_name": row["patient_name"],
+            "patient_sex": row["patient_sex"],
+            "patient_age": row["patient_age"],
             "raw_text": row["raw_text"],
             "status": status,
             "created_at": row["created_at"],
@@ -133,6 +141,12 @@ def create_or_update_emr(req: EmrReq, doctor: dict = Depends(get_current_doctor)
 @router.get("/emr/{emr_id}")
 def get_emr(emr_id: int, doctor: dict = Depends(get_current_doctor)):
     return ok(emr.get_emr(emr_id))
+
+
+@router.get("/herbs")
+def list_herbs(doctor: dict = Depends(get_current_doctor)):
+    """药材库（医生站手工加药时的可选项，含性味与药典常用量）。"""
+    return ok({"items": prescription_engine.list_herbs()})
 
 
 @router.get("/stats/adoption")

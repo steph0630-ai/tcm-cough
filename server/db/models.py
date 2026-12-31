@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS preconsultation (
     id TEXT PRIMARY KEY,
     code TEXT NOT NULL UNIQUE,
     patient_id INTEGER NOT NULL,
+    patient_name TEXT NOT NULL DEFAULT '',
+    patient_sex TEXT NOT NULL DEFAULT '',
+    patient_age TEXT NOT NULL DEFAULT '',
     raw_text TEXT NOT NULL,
     matched_json TEXT NOT NULL DEFAULT '[]',
     ai_result_json TEXT NOT NULL DEFAULT '{}',
@@ -105,14 +108,22 @@ def verify_password(password: str, stored: str) -> bool:
 
 def _migrate(conn) -> None:
     """轻量迁移：已有库缺列时补列（CREATE TABLE IF NOT EXISTS 不会改动旧表）。"""
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(emr_record)").fetchall()}
-    additions = {
+    emr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(emr_record)").fetchall()}
+    for col, ddl in {
         "herbs_text": "TEXT NOT NULL DEFAULT ''",
         "prescription_json": "TEXT NOT NULL DEFAULT '{}'",
-    }
-    for col, ddl in additions.items():
-        if col not in cols:
+    }.items():
+        if col not in emr_cols:
             conn.execute(f"ALTER TABLE emr_record ADD COLUMN {col} {ddl}")
+
+    pc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(preconsultation)").fetchall()}
+    for col, ddl in {
+        "patient_name": "TEXT NOT NULL DEFAULT ''",
+        "patient_sex": "TEXT NOT NULL DEFAULT ''",
+        "patient_age": "TEXT NOT NULL DEFAULT ''",
+    }.items():
+        if col not in pc_cols:
+            conn.execute(f"ALTER TABLE preconsultation ADD COLUMN {col} {ddl}")
 
 
 def init_db() -> None:

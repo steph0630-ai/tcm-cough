@@ -22,6 +22,9 @@ class PreconsultReq(BaseModel):
     tongue_id: str | None = None
     use_llm: bool = True
     pregnant: bool = False
+    name: str = Field(default="", max_length=32)
+    sex: str = Field(default="", max_length=8)
+    age: str | int = ""
 
 
 @router.post("/diagnose")
@@ -35,7 +38,10 @@ def diagnose(req: DiagnoseReq):
 @router.post("/preconsult")
 def create_preconsult(req: PreconsultReq):
     flags = ["pregnant"] if req.pregnant else []
-    data = preconsult.create(req.device_id, req.text, req.audio_id, req.tongue_id, req.use_llm, flags)
+    data = preconsult.create(
+        req.device_id, req.text, req.audio_id, req.tongue_id, req.use_llm, flags,
+        name=req.name, sex=req.sex, age=req.age,
+    )
     return ok(data, message="请立即转诊" if data.get("blocked") else "ok")
 
 
