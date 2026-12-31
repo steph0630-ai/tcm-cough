@@ -59,16 +59,24 @@ def test_full_loop_submit_fetch_adopt_emr(client, auth):
     assert emr["preconsult_id"] == pid
     assert "舌" in emr["tongue_pulse"] or "脉" in emr["tongue_pulse"]
 
-    # 医生手动补充病历字段
+    # 医生手动补充病历字段（含「诊断」「处置」）
     r = client.post(
         "/api/v1/doctor/emr",
         headers=auth,
-        json={"preconsult_id": pid, "chief_complaint": "咳嗽3天", "present_illness": "受凉后起病"},
+        json={
+            "preconsult_id": pid,
+            "chief_complaint": "咳嗽3天",
+            "present_illness": "受凉后起病",
+            "diagnosis": "中医：咳嗽病 · 风寒袭肺证；西医：急性支气管炎",
+            "disposal": "检查：\n1. 胸部正位片（DR）\n检验：\n1. 血常规",
+        },
     )
     assert r.status_code == 200
     emr2 = client.get(f"/api/v1/doctor/emr/{emr_id}", headers=auth).json()["data"]
     assert emr2["chief_complaint"] == "咳嗽3天"
     assert emr2["formula"] == "止嗽散"
+    assert emr2["diagnosis"] == "中医：咳嗽病 · 风寒袭肺证；西医：急性支气管炎"
+    assert emr2["disposal"] == "检查：\n1. 胸部正位片（DR）\n检验：\n1. 血常规"
 
     # 采纳率统计
     stats = client.get("/api/v1/doctor/stats/adoption", headers=auth).json()["data"]

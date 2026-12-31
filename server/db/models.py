@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS emr_record (
     final_syndrome TEXT NOT NULL DEFAULT '',
     treatment TEXT NOT NULL DEFAULT '',
     formula TEXT NOT NULL DEFAULT '',
+    diagnosis TEXT NOT NULL DEFAULT '',
+    disposal TEXT NOT NULL DEFAULT '',
     herbs_text TEXT NOT NULL DEFAULT '',
     prescription_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
@@ -112,6 +114,8 @@ def _migrate(conn) -> None:
     for col, ddl in {
         "herbs_text": "TEXT NOT NULL DEFAULT ''",
         "prescription_json": "TEXT NOT NULL DEFAULT '{}'",
+        "diagnosis": "TEXT NOT NULL DEFAULT ''",
+        "disposal": "TEXT NOT NULL DEFAULT ''",
     }.items():
         if col not in emr_cols:
             conn.execute(f"ALTER TABLE emr_record ADD COLUMN {col} {ddl}")

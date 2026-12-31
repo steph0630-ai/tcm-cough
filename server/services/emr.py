@@ -122,8 +122,8 @@ def _create_emr_from_ai(conn, preconsult_id: str, doctor_id: int, raw_text: str,
     )
     cur = conn.execute(
         "INSERT INTO emr_record (preconsult_id, doctor_id, chief_complaint, present_illness, tongue_pulse,"
-        " final_syndrome, treatment, formula, herbs_text, prescription_json, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " final_syndrome, treatment, formula, diagnosis, disposal, herbs_text, prescription_json, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             preconsult_id,
             doctor_id,
@@ -133,6 +133,8 @@ def _create_emr_from_ai(conn, preconsult_id: str, doctor_id: int, raw_text: str,
             final["syndrome"],
             final["treatment"],
             final["formula"],
+            "",
+            "",
             herbs_text,
             rx_json,
             ts,
@@ -156,7 +158,7 @@ def upsert_emr(doctor_id: int, payload: dict) -> dict:
         row = conn.execute("SELECT * FROM emr_record WHERE preconsult_id = ?", (preconsult_id,)).fetchone()
         editable = (
             "chief_complaint", "present_illness", "tongue_pulse", "final_syndrome",
-            "treatment", "formula", "herbs_text", "prescription_json",
+            "treatment", "formula", "diagnosis", "disposal", "herbs_text", "prescription_json",
         )
         if row:
             sets = [f"{k} = ?" for k in editable if payload.get(k) is not None]
@@ -170,8 +172,8 @@ def upsert_emr(doctor_id: int, payload: dict) -> dict:
         else:
             cur = conn.execute(
                 "INSERT INTO emr_record (preconsult_id, doctor_id, chief_complaint, present_illness, tongue_pulse,"
-                " final_syndrome, treatment, formula, herbs_text, prescription_json, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " final_syndrome, treatment, formula, diagnosis, disposal, herbs_text, prescription_json, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     preconsult_id,
                     doctor_id,
@@ -181,6 +183,8 @@ def upsert_emr(doctor_id: int, payload: dict) -> dict:
                     payload.get("final_syndrome", ""),
                     payload.get("treatment", ""),
                     payload.get("formula", ""),
+                    payload.get("diagnosis", ""),
+                    payload.get("disposal", ""),
                     payload.get("herbs_text", ""),
                     payload.get("prescription_json", "{}"),
                     models.now(),

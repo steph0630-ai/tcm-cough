@@ -35,7 +35,7 @@ let fabDrag = null
 let fabSuppressClick = false
 
 // 悬浮窗尺寸与位置（可拖动标题栏移动、拖动右下角调整大小；无遮罩，不阻挡病历录入）
-const quoteSize = reactive({ w: 760, h: 0 }) // h=0 表示高度自适应
+const quoteSize = reactive({ w: 1080, h: 0 }) // h=0 表示高度自适应
 const quotePos = reactive({ x: null, y: null })
 const quoteDragging = ref(false)
 const modalEl = ref(null)
@@ -64,8 +64,154 @@ const form = reactive({
   tongue_pulse: '',
   final_syndrome: '',
   treatment: '',
-  formula: ''
+  formula: '',
+  diagnosis: '',
+  disposal: ''
 })
+
+// ---------------- 悬浮窗右上：诊断 ----------------
+const DX_TYPES = ['中医', '西医']
+const dxRows = ref([]) // [{ id, type, name }]
+let dxSeq = 0
+const dxSummary = computed(() =>
+  dxRows.value
+    .filter((r) => (r.name || '').trim())
+    .map((r) => `${r.type}：${r.name.trim()}`)
+    .join('；')
+)
+
+function ensureDxRows() {
+  if (dxRows.value.length) return
+  const t = top1.value
+  dxRows.value = [{ id: ++dxSeq, type: '中医', name: t.syndrome ? `咳嗽病 · ${t.syndrome}` : '' }]
+}
+// 从病历「诊断」字段还原诊断表格（再次进入已保存病历时使用）
+function restoreDxRows(text) {
+  const rows = []
+  for (const part of (text || '').split(/[；;\n]/)) {
+    const m = part.trim().match(/^(中医|西医)\s*[：:]\s*(.+)$/)
+    if (m) rows.push({ id: ++dxSeq, type: m[1], name: m[2].trim() })
+  }
+  if (rows.length) dxRows.value = rows
+}
+function addDxRow(type = '西医') {
+  if (dxRows.value.length >= 8) {
+    ElMessage.info('最多添加 8 条诊断')
+    return
+  }
+  dxRows.value.push({ id: ++dxSeq, type, name: '' })
+}
+function removeDxRow(id) {
+  dxRows.value = dxRows.value.filter((r) => r.id !== id)
+}
+function syncDxToEmr() {
+  const txt = dxSummary.value
+  if (!txt) {
+    ElMessage.warning('请先填写至少一条诊断')
+    return
+  }
+  form.diagnosis = txt
+  ElMessage.success('诊断已同步到电子病历「诊断」字段')
+}
+
+// ---------------- 悬浮窗右下：开医嘱 ----------------
+const ORDER_TABS = ['全部', '中药', '西药', '检查', '检验']
+const ORDER_CLASS = { 检查: 'chk', 检验: 'lab', 西药: 'west', 中药: 'tcm' }
+const BASE_ORDERS = [
+  { id: 'chk-dr', type: '检查', name: '胸部正位片（DR）' },
+  { id: 'chk-ct', type: '检查', name: '胸部 CT 平扫' },
+  { id: 'chk-pft', type: '检查', name: '肺功能检查' },
+  { id: 'chk-ecg', type: '检查', name: '心电图' },
+  { id: 'lab-cbc', type: '检验', name: '血常规' },
+  { id: 'lab-crp', type: '检验', name: 'C 反应蛋白（CRP）' },
+  { id: 'lab-mp', type: '检验', name: '肺炎支原体抗体' },
+  { id: 'lab-virus', type: '检验', name: '呼吸道病毒抗原检测' },
+  { id: 'lab-sputum', type: '检验', name: '痰培养 + 药敏' },
+  { id: 'west-ambroxol', type: '西药', name: '盐酸氨溴索片 30mg', detail: '口服 30mg 每日3次' },
+  { id: 'west-methoxyphenamine', type: '西药', name: '复方甲氧那明胶囊', detail: '口服 2粒 每日3次' },
+  { id: 'west-amoxicillin', type: '西药', name: '阿莫西林胶囊 0.25g', detail: '口服 0.5g 每日3次' },
+  { id: 'west-dextromethorphan', type: '西药', name: '氢溴酸右美沙芬片 15mg', detail: '口服 15mg 每日3次' }
+]
+const extraOrders = ref([])
+const orderTab = ref('全部')
+const orderKw = ref('')
+const orderPick = ref([])
+const customOrder = reactive({ type: '检查', name: '' })
+
+const tcmOrder = computed(() => {
+  const name = (form.formula || quotedRx.value.formula || '').trim()
+  const n = rxItems.value.length
+  return {
+    id: 'tcm-rx',
+    type: '中药',
+    name: name ? `${name}加减` : '中药饮片处方',
+    detail: n ? `水煎服，每日一剂，共7剂（${n}味）` : '水煎服，每日一剂，共7剂'
+  }
+})
+const orderList = computed(() => [tcmOrder.value, ...BASE_ORDERS, ...extraOrders.value])
+const filteredOrders = computed(() => {
+  const kw = orderKw.value.trim()
+  return orderList.value.filter((o) => {
+    if (orderTab.value !== '全部' && o.type !== orderTab.value) return false
+    if (kw && !o.name.includes(kw) && !(o.detail || '').includes(kw) && !o.type.includes(kw)) return false
+    return true
+  })
+})
+const pickedOrderCount = computed(() => orderList.value.filter((o) => orderPick.value.includes(o.id)).length)
+const filteredAllPicked = computed(
+  () => filteredOrders.value.length > 0 && filteredOrders.value.every((o) => orderPick.value.includes(o.id))
+)
+
+function toggleOrderPick(id) {
+  orderPick.value = orderPick.value.includes(id)
+    ? orderPick.value.filter((x) => x !== id)
+    : [...orderPick.value, id]
+}
+function toggleAllOrders() {
+  const ids = filteredOrders.value.map((o) => o.id)
+  if (filteredAllPicked.value) {
+    orderPick.value = orderPick.value.filter((x) => !ids.includes(x))
+  } else {
+    orderPick.value = [...new Set([...orderPick.value, ...ids])]
+  }
+}
+function addCustomOrder() {
+  const name = customOrder.name.trim()
+  if (!name) {
+    ElMessage.warning('请输入医嘱名称')
+    return
+  }
+  const dup = orderList.value.find((o) => o.type === customOrder.type && o.name === name)
+  let id = dup?.id
+  if (!dup) {
+    id = 'custom-' + Date.now()
+    extraOrders.value.push({ id, type: customOrder.type, name, custom: true })
+  }
+  if (!orderPick.value.includes(id)) orderPick.value = [...orderPick.value, id]
+  if (orderTab.value !== '全部' && orderTab.value !== customOrder.type) orderTab.value = customOrder.type
+  customOrder.name = ''
+  ElMessage.success(`已添加并勾选：${name}`)
+}
+function removeCustomOrder(id) {
+  extraOrders.value = extraOrders.value.filter((o) => o.id !== id)
+  orderPick.value = orderPick.value.filter((x) => x !== id)
+}
+function syncOrdersToEmr() {
+  const picked = orderList.value.filter((o) => orderPick.value.includes(o.id))
+  if (!picked.length) {
+    ElMessage.warning('请先勾选要开立的医嘱')
+    return
+  }
+  const blocks = []
+  for (const g of ['检查', '检验', '西药', '中药']) {
+    const arr = picked.filter((o) => o.type === g)
+    if (!arr.length) continue
+    const lines = arr.map((o, i) => `${i + 1}. ${o.name}${o.detail && !o.custom ? '　' + o.detail : ''}`)
+    blocks.push(`${g}：\n${lines.join('\n')}`)
+  }
+  form.disposal = blocks.join('\n')
+  ElMessage.success(`已同步 ${picked.length} 条医嘱到电子病历「处置」字段`)
+}
 
 const STATUS_META = {
   pending: { label: '待接诊', type: 'warning' },
@@ -136,18 +282,52 @@ function applyEmr(rec) {
   rxDirection.value = rx.direction || ''
 }
 
+// 未保存修改检测（退出时自动保存用）
+const savedSnap = ref('')
+function snapshot() {
+  return JSON.stringify({
+    ...form,
+    rx: rxItems.value.map((i) => ({ h: i.herb, d: i.dose, u: i.unit || 'g' }))
+  })
+}
+function markSaved() {
+  savedSnap.value = snapshot()
+}
+function isDirty() {
+  return !!detail.value && snapshot() !== savedSnap.value
+}
+
+function emrPayload() {
+  return {
+    preconsult_id: props.preconsultId,
+    ...form,
+    herbs_text: rxSummary(),
+    prescription_json: {
+      formula: form.formula,
+      direction: rxDirection.value,
+      items: rxItems.value,
+      warnings: rxWarnings.value,
+      summary: rxSummary()
+    }
+  }
+}
+
 async function load() {
   loading.value = true
   try {
     const d = await api.preconsultDetail(props.preconsultId)
     detail.value = d
-    if (d.status === 'archived' && d.emr_id) {
+    // 已有病历（含未归档的草稿）则回填，保证「保存 / 退出自动保存」后再次进入可继续编辑
+    if (d.emr_id) {
       emr.value = await api.getEmr(d.emr_id)
       applyEmr(emr.value)
+      restoreDxRows(form.diagnosis)
     } else {
       emr.value = null
       clearForm()
     }
+    ensureDxRows()
+    markSaved()
   } finally {
     loading.value = false
   }
@@ -196,6 +376,8 @@ function tongueSet() {
 
 function openQuote() {
   ensureQuotePos()
+  ensureDxRows()
+  if (!orderPick.value.length) orderPick.value = ['tcm-rx']
   quoteVisible.value = true
   quoteIdx.value = 0
   pick.diagnosis = true
@@ -382,6 +564,12 @@ function selectTop(idx) {
   if (quoteIdx.value === idx) return
   quoteIdx.value = idx
   herbPick.value = allHerbNames()
+  // 切换证型时同步更新诊断区第一条中医诊断（若医生未改过）
+  const t = topList.value[idx]
+  const first = dxRows.value.find((r) => r.type === '中医')
+  if (t && first && (!first.name || first.name.startsWith('咳嗽病 ·'))) {
+    first.name = `咳嗽病 · ${t.syndrome}`
+  }
 }
 
 function toggleAllSymptoms(val) {
@@ -426,6 +614,7 @@ function applyQuote(all) {
     form.final_syndrome = t.syndrome || ''
     form.treatment = t.treatment || ''
     form.formula = t.formula || ''
+    if (dxSummary.value) form.diagnosis = dxSummary.value
     done.push('诊断')
   }
   if (useRx.length) {
@@ -537,19 +726,8 @@ async function archive() {
   submitting.value = true
   try {
     const res = await api.adopt(props.preconsultId, buildItems())
-    // 主诉 / 现病史 / 舌脉不属于审核字段，归档后再写一次病历，保证文书与页面一致
-    await api.saveEmr({
-      preconsult_id: props.preconsultId,
-      ...form,
-      herbs_text: rxSummary(),
-      prescription_json: {
-        formula: form.formula,
-        direction: rxDirection.value,
-        items: rxItems.value,
-        warnings: rxWarnings.value,
-        summary: rxSummary()
-      }
-    })
+    // 主诉 / 现病史 / 舌脉 / 诊断 / 处置不属于审核字段，归档后再写一次病历，保证文书与页面一致
+    await api.saveEmr(emrPayload())
     ElMessage.success('已归档并生成门诊病历')
     await load()
     emit('archived', res.emr_id)
@@ -559,23 +737,52 @@ async function archive() {
 }
 
 async function saveEmr() {
+  if (saving.value) return
   saving.value = true
   try {
-    emr.value = await api.saveEmr({
-      preconsult_id: props.preconsultId,
-      ...form,
-      herbs_text: rxSummary(),
-      prescription_json: {
-        formula: form.formula,
-        direction: rxDirection.value,
-        items: rxItems.value,
-        warnings: rxWarnings.value,
-        summary: rxSummary()
-      }
-    })
+    emr.value = await api.saveEmr(emrPayload())
+    markSaved()
     ElMessage.success('病历已保存')
   } finally {
     saving.value = false
+  }
+}
+
+// 退出（自动保存未保存的病历修改）
+async function exitWithSave() {
+  if (saving.value) return
+  if (isDirty()) {
+    saving.value = true
+    try {
+      emr.value = await api.saveEmr(emrPayload())
+      markSaved()
+      ElMessage.success('已自动保存并退出')
+    } catch {
+      // 保存失败时错误已由拦截器提示；是否退出由医生决定
+      return
+    } finally {
+      saving.value = false
+    }
+  }
+  emit('back')
+}
+
+// 关闭/刷新浏览器标签页时静默保存（keepalive 保证请求发出）
+function flushOnUnload() {
+  if (!detail.value || !isDirty() || saving.value || submitting.value) return
+  const token = localStorage.getItem('tcm_token')
+  try {
+    fetch('/api/v1/doctor/emr', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(emrPayload()),
+      keepalive: true
+    })
+  } catch {
+    /* 忽略 */
   }
 }
 
@@ -583,10 +790,21 @@ function doPrint() {
   window.print()
 }
 
+// Ctrl+S 保存病历
+function onKeydown(e) {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+    if (!detail.value || submitting.value) return
+    e.preventDefault()
+    saveEmr()
+  }
+}
+
 onMounted(() => {
   load()
   loadHerbs()
   window.addEventListener('resize', onWinResize)
+  window.addEventListener('pagehide', flushOnUnload)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
@@ -597,6 +815,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onResizeUp)
   window.removeEventListener('pointermove', onQuoteDragMove)
   window.removeEventListener('pointerup', onQuoteDragUp)
+  window.removeEventListener('pagehide', flushOnUnload)
+  window.removeEventListener('keydown', onKeydown)
+  // 退出自动保存：切换菜单 / 退出登录等导致工作台卸载时，静默保存未保存的修改
+  if (detail.value && isDirty() && !saving.value && !submitting.value) {
+    api.saveEmr(emrPayload()).catch(() => {})
+  }
 })
 </script>
 
@@ -623,8 +847,9 @@ onBeforeUnmount(() => {
       <div class="p-actions">
         <el-button size="small" @click="load">刷新</el-button>
         <el-button size="small" @click="doPrint">打印</el-button>
+        <el-button size="small" type="primary" :loading="saving" title="保存病历（Ctrl+S 或点击）" @click="saveEmr">保存</el-button>
         <el-button v-if="!archived" size="small" type="success" :loading="submitting" @click="archive">提交归档</el-button>
-        <el-button v-else size="small" type="primary" :loading="saving" @click="saveEmr">保存病历</el-button>
+        <el-button size="small" title="退出工作台时自动保存未保存的病历修改" @click="exitWithSave">退出</el-button>
       </div>
     </div>
 
@@ -644,9 +869,16 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="doc-row">
-              <label>中医诊断</label>
-              <div class="body ro">
-                咳嗽病 · <b :class="{ empty: !form.final_syndrome }">{{ form.final_syndrome || '（待填写）' }}</b>
+              <label>诊断</label>
+              <div class="body">
+                <el-input
+                  v-model="form.diagnosis"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 1 }"
+                  resize="none"
+                  placeholder="如：中医：咳嗽病 · 风寒袭肺证；西医：急性支气管炎（可由悬浮窗右上「诊断」同步）"
+                />
               </div>
             </div>
 
@@ -788,6 +1020,20 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div class="doc-row">
+              <label>处置</label>
+              <div class="body">
+                <el-input
+                  v-model="form.disposal"
+                  class="doc-input"
+                  type="textarea"
+                  :autosize="{ minRows: 3 }"
+                  resize="none"
+                  placeholder="开立的检查、检验、西药、中药医嘱（可由悬浮窗右下「开医嘱」填入，按检查/检验/西药/中药抬头分段）"
+                />
+              </div>
+            </div>
+
             <div class="doc-sign">
               <span>医师签名：{{ form.final_syndrome ? '（待签名）' : '' }}</span>
               <span>日期：{{ (detail.created_at || '').slice(0, 10) || '—' }}</span>
@@ -795,6 +1041,104 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+
+      <!-- 右侧：上=诊断，下=开医嘱（仿 HIS 医生站，同步写入左侧病历的「诊断」「处置」字段） -->
+      <aside class="side-pane no-print">
+        <!-- 诊断 -->
+        <section class="q-pane side-dx">
+          <div class="q-pane-head">
+            <b>诊断</b>
+            <span class="q-pane-sub">填写后点「同步诊断」写入左侧病历「诊断」字段</span>
+            <button class="q-btn primary mini" @click="syncDxToEmr">同步诊断</button>
+          </div>
+          <div v-if="topList.length" class="q-dx-ref">
+            <span class="q-dx-ref-lbl">手机端辨证参考：</span>
+            <span
+              v-for="(t, idx) in topList"
+              :key="idx"
+              class="q-dx-chip"
+              :class="{ on: quoteIdx === idx }"
+              :title="`${t.syndrome} ${((t.score || 0) * 100).toFixed(1)}% · 治法 ${t.treatment || '—'} · 方剂 ${t.formula || '—'}`"
+              @click="selectTop(idx)"
+            >{{ t.syndrome }} <em>{{ ((t.score || 0) * 100).toFixed(1) }}%</em></span>
+          </div>
+          <table class="q-dx-table">
+            <thead>
+              <tr>
+                <th class="c-no">#</th>
+                <th class="c-type">类型</th>
+                <th>诊断名称</th>
+                <th class="c-rm"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, idx) in dxRows" :key="r.id">
+                <td class="c-no">{{ idx + 1 }}</td>
+                <td class="c-type">
+                  <select v-model="r.type" class="q-mini-sel">
+                    <option v-for="t in DX_TYPES" :key="t" :value="t">{{ t }}</option>
+                  </select>
+                </td>
+                <td>
+                  <input v-model="r.name" class="q-mini-inp" placeholder="如：咳嗽病 · 风寒袭肺证 / 急性支气管炎" />
+                </td>
+                <td class="c-rm"><button class="q-rm" title="删除该诊断" @click="removeDxRow(r.id)">×</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="q-dx-foot">
+            <button class="q-add-btn" @click="addDxRow('中医')">＋ 中医诊断</button>
+            <button class="q-add-btn" @click="addDxRow('西医')">＋ 西医诊断</button>
+            <span class="q-note-inline">写入病历：{{ dxSummary || '（未填写诊断）' }}</span>
+          </div>
+        </section>
+
+        <!-- 开医嘱 -->
+        <section class="q-pane q-order-pane side-orders">
+          <div class="q-pane-head">
+            <b>开医嘱</b>
+            <span class="q-pane-sub">勾选后按 检查 / 检验 / 西药 / 中药 抬头写入病历「处置」</span>
+            <button class="q-btn primary mini" :disabled="!pickedOrderCount" @click="syncOrdersToEmr">
+              填入处置（{{ pickedOrderCount }}）
+            </button>
+          </div>
+          <div class="q-order-tabs">
+            <span
+              v-for="t in ORDER_TABS"
+              :key="t"
+              class="q-otab"
+              :class="{ on: orderTab === t }"
+              @click="orderTab = t"
+            >{{ t }}</span>
+            <span class="q-otab-all" @click="toggleAllOrders">{{ filteredAllPicked ? '取消全选' : '全选' }}</span>
+            <input v-model="orderKw" class="q-search" placeholder="搜索医嘱" />
+          </div>
+          <div class="q-order-add">
+            <select v-model="customOrder.type" class="q-mini-sel">
+              <option v-for="t in ['检查', '检验', '西药', '中药']" :key="t" :value="t">{{ t }}</option>
+            </select>
+            <input v-model="customOrder.name" class="q-mini-inp" placeholder="自定义医嘱名称，回车添加" @keyup.enter="addCustomOrder" />
+            <button class="q-add-btn" @click="addCustomOrder">＋ 添加</button>
+          </div>
+          <div class="q-order-list">
+            <div v-if="!filteredOrders.length" class="q-order-empty">未找到匹配的医嘱</div>
+            <label
+              v-for="o in filteredOrders"
+              :key="o.id"
+              class="q-order-item"
+              :class="[{ on: orderPick.includes(o.id) }, 'o-' + ORDER_CLASS[o.type]]"
+            >
+              <input type="checkbox" :checked="orderPick.includes(o.id)" @change="toggleOrderPick(o.id)" />
+              <span class="q-otype">{{ o.type }}</span>
+              <span class="q-oname">{{ o.name }}<em v-if="o.detail && !o.custom"> · {{ o.detail }}</em></span>
+              <button v-if="o.custom" class="q-rm" title="删除自定义医嘱" @click.prevent="removeCustomOrder(o.id)">×</button>
+            </label>
+          </div>
+          <div class="q-order-foot">
+            已选 {{ pickedOrderCount }} 条 · 点「填入处置」后可在病历「处置」字段继续修改
+          </div>
+        </section>
+      </aside>
     </div>
 
     <!-- 悬浮圆球：可拖动，点击打开患者手机端预问诊结果 -->
@@ -893,7 +1237,7 @@ onBeforeUnmount(() => {
                 互斥证据：{{ (t.conflict_pairs || []).map((p) => p.join(' × ')).join('；') }}
               </div>
             </div>
-            <div class="q-note">引用后填入病历：中医辨证、治法、方剂</div>
+            <div class="q-note">引用后填入病历：中医辨证、治法、方剂；同时把右侧「诊断」同步到病历「诊断」字段</div>
           </div>
 
           <!-- 3. 建议药方 -->
@@ -1578,6 +1922,374 @@ onBeforeUnmount(() => {
   overflow: auto;
   padding: 12px 16px 6px;
   background: #f5f7fb;
+}
+/* 页面右侧栏：上=诊断，下=开医嘱（仿 HIS 医生站） */
+.side-pane {
+  flex: 0 0 390px;
+  min-width: 330px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.side-pane .q-pane {
+  flex: none;
+  padding: 10px 12px;
+  box-shadow: 0 1px 3px rgba(31, 111, 208, 0.06);
+}
+.side-pane .q-order-pane {
+  flex: 1;
+  min-height: 0;
+}
+.side-pane .q-dx-table td {
+  padding: 4px;
+}
+.side-pane .q-order-list {
+  min-height: 0;
+}
+.side-pane .q-order-item {
+  padding: 5px 6px;
+  font-size: 12.5px;
+}
+.q-pane {
+  flex: none;
+  background: #fff;
+  border: 1px solid #e1e8f1;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.q-order-pane {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+.q-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.q-pane-head b {
+  font-size: 13px;
+  color: #1c2b3a;
+}
+.q-pane-sub {
+  flex: 1;
+  min-width: 110px;
+  font-size: 11px;
+  color: #8b98a5;
+}
+.q-btn.mini {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 3px;
+}
+/* 诊断 */
+.q-dx-ref {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+.q-dx-ref-lbl {
+  font-size: 11px;
+  color: #8b98a5;
+}
+.q-dx-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid #e2e8f0;
+  background: #f4f7fb;
+  color: #4a627a;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.q-dx-chip em {
+  font-style: normal;
+  color: #1f6fd0;
+  font-weight: 600;
+}
+.q-dx-chip.on {
+  background: #e3eefc;
+  border-color: #9cc1ec;
+  color: #1c5fae;
+  font-weight: 600;
+}
+.q-dx-cur {
+  font-size: 11px;
+  color: #5a6b7d;
+  background: #f7f9fc;
+  border-radius: 4px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+}
+.q-dx-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.q-dx-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6b7a89;
+  text-align: left;
+  padding: 4px 4px;
+  background: #f4f7fb;
+  border-bottom: 1px solid #e2e8f0;
+}
+.q-dx-table td {
+  padding: 3px 4px;
+  border-bottom: 1px solid #f0f3f7;
+  vertical-align: middle;
+}
+.q-dx-table .c-no {
+  width: 24px;
+  text-align: center;
+  color: #8b98a5;
+  font-size: 11px;
+}
+.q-dx-table .c-type {
+  width: 68px;
+}
+.q-dx-table .c-rm {
+  width: 24px;
+  text-align: center;
+}
+.q-mini-sel {
+  height: 26px;
+  border: 1px solid #d5dde8;
+  border-radius: 3px;
+  background: #fff;
+  font-size: 12px;
+  color: #34495e;
+  padding: 0 4px;
+  outline: none;
+  font-family: inherit;
+}
+.q-mini-sel:focus {
+  border-color: #5fa2e6;
+}
+.q-mini-inp {
+  height: 26px;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #d5dde8;
+  border-radius: 3px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: #2c3e50;
+  outline: none;
+  background: #fff;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.q-mini-inp:focus {
+  border-color: #5fa2e6;
+}
+.q-dx-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.q-add-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border: 1px dashed #a9c9ee;
+  border-radius: 3px;
+  background: #f5f9ff;
+  color: #1f6fd0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.q-add-btn:hover {
+  background: #e9f3ff;
+}
+.q-rm {
+  border: none;
+  background: transparent;
+  color: #b0bac6;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.q-rm:hover {
+  color: #d64545;
+}
+.q-note-inline {
+  flex: 1;
+  min-width: 100px;
+  font-size: 11px;
+  color: #98a3ae;
+  word-break: break-all;
+}
+.q-dx-ck {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: #5a6b7d;
+  cursor: pointer;
+  user-select: none;
+}
+.q-dx-ck input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #1f6fd0;
+}
+/* 开医嘱 */
+.q-order-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 5px;
+}
+.q-otab {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid #d9e1eb;
+  background: #f7f9fc;
+  color: #5a6b7d;
+  cursor: pointer;
+  user-select: none;
+}
+.q-otab.on {
+  background: #1f6fd0;
+  border-color: #1f6fd0;
+  color: #fff;
+  font-weight: 600;
+}
+.q-otab-all {
+  font-size: 11px;
+  color: #1f6fd0;
+  cursor: pointer;
+  margin-left: 2px;
+  white-space: nowrap;
+}
+.q-otab-all:hover {
+  text-decoration: underline;
+}
+.q-search {
+  margin-left: auto;
+  height: 24px;
+  width: 110px;
+  border: 1px solid #d5dde8;
+  border-radius: 3px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  outline: none;
+  box-sizing: border-box;
+}
+.q-search:focus {
+  border-color: #5fa2e6;
+}
+.q-order-add {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.q-order-add .q-mini-sel {
+  flex: none;
+  width: 62px;
+}
+.q-order-add .q-mini-inp {
+  flex: 1;
+}
+.q-order-list {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  border: 1px solid #eef2f7;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: #fbfcfe;
+}
+.q-order-empty {
+  font-size: 12px;
+  color: #a8b2be;
+  text-align: center;
+  padding: 18px 0;
+}
+.q-order-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 5px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+  color: #34495e;
+}
+.q-order-item:hover {
+  background: #f2f7fd;
+}
+.q-order-item.on {
+  background: #eef6ff;
+}
+.q-order-item input[type='checkbox'] {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #1f6fd0;
+  cursor: pointer;
+}
+.q-otype {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 1.5;
+  padding: 0 4px;
+  border-radius: 2px;
+  border: 1px solid;
+}
+.o-chk .q-otype {
+  background: #eef4fc;
+  border-color: #cfe0f6;
+  color: #2f6cb8;
+}
+.o-lab .q-otype {
+  background: #f4f1fb;
+  border-color: #e0d7f3;
+  color: #6a5a95;
+}
+.o-west .q-otype {
+  background: #fdf1e4;
+  border-color: #f3ddc0;
+  color: #b8761c;
+}
+.o-tcm .q-otype {
+  background: #eaf7ee;
+  border-color: #cfe8d7;
+  color: #35794a;
+}
+.q-oname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-oname em {
+  font-style: normal;
+  font-size: 11px;
+  color: #8b98a5;
+}
+.q-order-foot {
+  flex: none;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #98a3ae;
 }
 .q-block {
   background: #fff;

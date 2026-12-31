@@ -39,6 +39,8 @@ class EmrReq(BaseModel):
     final_syndrome: str | None = None
     treatment: str | None = None
     formula: str | None = None
+    diagnosis: str | None = None
+    disposal: str | None = None
     herbs_text: str | None = None
     prescription_json: dict | None = None
 
